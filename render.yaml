@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: tracuu-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    region: singapore
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: SHEET_ID
+        sync: false
+      - key: USER_SHEET_NAME
+        value: User
+      - key: USAGE_URL
+        sync: false
+      - key: USAGE_KEY
+        sync: false
+      - key: ADMIN_NAME
+        sync: false
+      - key: ADMIN_PHONE
+        sync: false
+      - key: MAX_PARALLEL
+        value: "6"
