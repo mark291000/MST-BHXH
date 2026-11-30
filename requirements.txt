@@ -1,4 +1,4 @@
-streamlit>=1.42,<2
+streamlit[auth]>=1.42,<2
 requests>=2.31,<3
 beautifulsoup4>=4.12,<5
 ddddocr>=1.5,<2
