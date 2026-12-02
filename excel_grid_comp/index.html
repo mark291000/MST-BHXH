@@ -123,22 +123,48 @@
   let state = {
     inputHeaders: [],
     outputHeaders: [],
-    rows: [],         // array of { input: [...], output: [...], status: "", statusCode: "pending", note: "" }
+    rows: [],
     colWidths: [],
     version: 0
   };
   let activeCell = { r: 0, c: 0 };
   let anchorCell = { r: 0, c: 0 };
   let isDragging = false;
-  let editing = null; // { r, c, inputEl }
+  let editing = null;
   let sendTimer = null;
   let lastRenderedVersion = -1;
+  let hasSentReady = false;
+  let lastFrameHeight = 0;
+
+  function setFrameHeight(height) {
+    if (!height || height === lastFrameHeight) return;
+    lastFrameHeight = height;
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:setFrameHeight",
+      height: height
+    }, "*");
+  }
+
+  function ensureReady(height) {
+    if (!hasSentReady) {
+      hasSentReady = true;
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:componentReady",
+        apiVersion: 1
+      }, "*");
+    }
+    if (height) setFrameHeight(height);
+  }
 
   function sendToStreamlit(payload) {
+    ensureReady();
     window.parent.postMessage({
       isStreamlitMessage: true,
       type: "streamlit:setComponentValue",
-      value: payload
+      value: payload,
+      dataType: "json"
     }, "*");
   }
 
@@ -158,21 +184,6 @@
     }, SEND_DELAY_MS);
   }
 
-  function notifyReady(height) {
-    window.parent.postMessage({
-      isStreamlitMessage: true,
-      type: "streamlit:componentReady",
-      apiVersion: 1
-    }, "*");
-    if (height) {
-      window.parent.postMessage({
-        isStreamlitMessage: true,
-        type: "streamlit:setFrameHeight",
-        height: height
-      }, "*");
-    }
-  }
-
   function colLetter(idx) {
     let s = "";
     let n = idx;
@@ -184,7 +195,7 @@
   }
 
   function totalCols() {
-    return state.inputHeaders.length + state.outputHeaders.length + 2; // + Kết quả tra cứu + Ghi chú
+    return state.inputHeaders.length + state.outputHeaders.length + 2;
   }
 
   function allHeaders() {
@@ -472,10 +483,9 @@
       for (let c = c1; c <= c2; c++) {
         rowCells.push(getCellValue(r, c));
       }
-      lines.push(rowCells.join("	"));
+      lines.push(rowCells.join("\t"));
     }
-    const text = lines.join("
-");
+    const text = lines.join("\n");
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).catch(() => {});
     }
@@ -484,19 +494,15 @@
   function pasteFromText(rawText) {
     if (!rawText) return;
     commitEditor();
-    const normalized = rawText.replace(/
-/g, "
-").replace(//g, "
-");
-    const lines = normalized.split("
-");
+    const normalized = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const lines = normalized.split("\n");
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     const startR = activeCell.r;
     const startC = Math.min(activeCell.c, Math.max(0, state.inputHeaders.length - 1));
     ensureMinRows(startR + lines.length + 5);
 
     lines.forEach((line, rOff) => {
-      const cells = line.split("	");
+      const cells = line.split("\t");
       cells.forEach((cellVal, cOff) => {
         const targetC = startC + cOff;
         if (targetC < state.inputHeaders.length) {
@@ -604,7 +610,7 @@
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
-      return; // handled by paste event
+      return;
     }
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
@@ -640,10 +646,10 @@
       lastRenderedVersion = incomingVer;
       renderGrid();
     }
-    notifyReady(args.height || 520);
+    ensureReady(args.height || 520);
   });
 
-  notifyReady(520);
+  ensureReady(520);
 })();
 </script>
 </body>

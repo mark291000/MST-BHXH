@@ -83,6 +83,7 @@ C_MUTED = "#6B7280"
 C_STRIPE = "#F7F9FC"
 C_HEAD = "#E9EFF7"
 C_SEL = "#DCEBFA"
+C_GRID = "#D0D7DE"
 KIND_COLOR = {"pending": "#6B7280", "run": "#1D4ED8", "ok": "#15803D",
               "none": "#B45309", "captcha": "#B91C1C", "err": "#B91C1C",
               "paused": "#D97706", "wait": "#0E7490"}
@@ -1613,7 +1614,6 @@ BHXH_CFG = {
 
 # ============================ STREAMLIT UI ============================
 import streamlit as st
-import streamlit.components.v1 as components
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -1624,9 +1624,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
-_COMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "excel_grid_comp")
-_excel_grid_component = components.declare_component("excel_grid", path=_COMP_DIR)
 
 STATUS_LABELS = {
     "pending": "Chưa xử lý",
@@ -1733,7 +1730,7 @@ def _ensure_login():
     st.info("Vui lòng đăng nhập bằng tài khoản Google đã được Admin cấp quyền.")
     if identity_error:
         st.warning(identity_error)
-    if st.button("Đăng nhập Google", type="primary", use_container_width=True):
+    if st.button("Đăng nhập Google", type="primary", width="stretch"):
         try:
             st.login()
         except Exception as exc:
@@ -1742,15 +1739,31 @@ def _ensure_login():
     st.stop()
 
 
-def _check_user_access(email):
-    status, perms, message = check_access(email)
+def _check_user_access(email=None):
+    target_email = email or st.session_state.get("user_email") or _google_identity()[0]
+    status, perms, message = check_access(target_email)
     if status == "error":
         st.error(message or "Không kiểm tra được quyền truy cập.")
         st.stop()
     if status != "ok" or not any(perms.values()):
-        st.error(message or (APP_DENIED + f"\n\nTài khoản: {email}"))
+        st.error(message or (APP_DENIED + f"\n\nTài khoản: {target_email}"))
         st.stop()
     return perms
+
+
+def _parse_pasted_tsv(raw_text, kind):
+    if not raw_text or not raw_text.strip():
+        return []
+    in_cols = INPUT_HEADERS[kind]
+    lines = [ln for ln in raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip() != ""]
+    parsed = []
+    for ln in lines:
+        parts = [p.strip() for p in ln.split("\t")]
+        if len(parts) == 1 and len(in_cols) > 1 and "," in parts[0]:
+            parts = [p.strip() for p in parts[0].split(",")]
+        vals = [parts[i] if i < len(parts) else "" for i in range(len(in_cols))]
+        parsed.append(vals)
+    return parsed
 
 
 def _load_upload(uploaded_file, kind):
@@ -1818,9 +1831,9 @@ def _validate_row_vals(vals, kind):
 def _report_usage(count, email):
     try:
         usage_url = st.secrets.get("TRA_CUU_USAGE_URL", USAGE_URL)
-        usage_key = st.secrets.get("TRA_CUU_USAGE_KEY", "")
+        usage_key = st.secrets.get("TRA_CUU_USAGE_KEY", USAGE_KEY)
     except Exception:
-        usage_url, usage_key = USAGE_URL, ""
+        usage_url, usage_key = USAGE_URL, USAGE_KEY
     if not usage_url or not usage_key or count <= 0:
         return
     try:
@@ -1859,6 +1872,53 @@ def _rows_to_dataframe(rows, kind):
             + [str(st_txt), str(r.get("note") or "")]
         )
     return pd.DataFrame(data, columns=headers)
+
+
+def _rows_to_editor_df(rows, kind):
+    in_cols = INPUT_HEADERS[kind]
+    out_cols = OUTPUT_HEADERS[kind]
+    records = []
+    for r in rows:
+        inp = r.get("input") or []
+        oup = r.get("output") or []
+        rec = {}
+        for i, col in enumerate(in_cols):
+            rec[col] = str(inp[i] if i < len(inp) else "")
+        for j, col in enumerate(out_cols):
+            rec[col] = str(oup[j] if j < len(oup) else "")
+        rec["Kết quả tra cứu"] = str(r.get("status") or "")
+        rec["Ghi chú"] = str(r.get("note") or "")
+        records.append(rec)
+    cols = in_cols + out_cols + ["Kết quả tra cứu", "Ghi chú"]
+    df = pd.DataFrame(records, columns=cols)
+    df.index = pd.RangeIndex(start=1, stop=len(df) + 1, step=1)
+    return df
+
+
+def _apply_editor_df(edited_df, prev_rows, kind):
+    in_cols = INPUT_HEADERS[kind]
+    out_cols = OUTPUT_HEADERS[kind]
+    updated = []
+    for idx, row in edited_df.iterrows():
+        prev = prev_rows[idx - 1] if isinstance(idx, int) and 1 <= idx <= len(prev_rows) else _empty_row(kind)
+        inp = [str(row.get(c, "") or "") for c in in_cols]
+        oup = list(prev.get("output") or [""] * len(out_cols))
+        st_txt = str(prev.get("status") or "")
+        st_code = str(prev.get("statusCode") or "pending")
+        note_txt = str(prev.get("note") or "")
+        if inp != list(prev.get("input") or []):
+            oup = [""] * len(out_cols)
+            st_txt = ""
+            st_code = "pending"
+            note_txt = ""
+        updated.append({
+            "input": inp,
+            "output": oup,
+            "status": st_txt,
+            "statusCode": st_code,
+            "note": note_txt,
+        })
+    return _ensure_rows(updated, kind, DEFAULT_ROWS)
 
 
 def _excel_bytes(df, kind):
@@ -1926,7 +1986,7 @@ def _render_lookup(kind, permitted, email):
                 label_visibility="collapsed",
             )
         with c_load:
-            do_load = st.button("Nạp file", key=f"{kind}_load", use_container_width=True)
+            do_load = st.button("Nạp file", key=f"{kind}_load", width="stretch")
         with c_tpl:
             template_df = pd.DataFrame(columns=INPUT_HEADERS[kind])
             st.download_button(
@@ -1935,14 +1995,14 @@ def _render_lookup(kind, permitted, email):
                 file_name=f"Mau_Nhap_{kind.upper()}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key=f"{kind}_template",
-                use_container_width=True,
+                width="stretch",
             )
         with c_start:
-            start = st.button("▶ Bắt đầu tra cứu", type="primary", key=f"{kind}_start", use_container_width=True)
+            start = st.button("▶ Bắt đầu tra cứu", type="primary", key=f"{kind}_start", width="stretch")
         with c_retry:
-            retry_all = st.button("↻ Tra cứu lại hết", key=f"{kind}_retry_all", use_container_width=True)
+            retry_all = st.button("↻ Tra cứu lại hết", key=f"{kind}_retry_all", width="stretch")
         with c_clear:
-            clear = st.button("Xóa trắng", key=f"{kind}_clear", use_container_width=True)
+            clear = st.button("Xóa trắng", key=f"{kind}_clear", width="stretch")
 
         if do_load:
             if uploaded is None:
@@ -1959,25 +2019,85 @@ def _render_lookup(kind, permitted, email):
             st.session_state[ver_key] += 1
             st.rerun()
 
-        col_widths = (
-            [240, 150, 260, 220, 180, 150, 240]
-            if kind == "mst"
-            else [180, 160, 200, 145, 95, 95, 145, 250, 160, 220]
-        )
+        t1, t2, t3 = st.columns([1.2, 1.2, 3.6])
+        with t1:
+            if st.button("+ Thêm 20 dòng", key=f"{kind}_add20", width="stretch"):
+                cur = _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS)
+                st.session_state[rows_key] = cur + [_empty_row(kind) for _ in range(20)]
+                st.session_state[ver_key] += 1
+                st.rerun()
+        with t2:
+            toggle_paste = st.button("📋 Dán nhanh từ Excel", key=f"{kind}_toggle_paste", width="stretch")
+        with t3:
+            st.caption("Nhập trực tiếp vào các ô/cột bên dưới như Excel, hoặc bấm **Dán nhanh từ Excel** để dán nhiều dòng/cột.")
 
-        comp_val = _excel_grid_component(
-            inputHeaders=INPUT_HEADERS[kind],
-            outputHeaders=OUTPUT_HEADERS[kind],
-            rows=st.session_state[rows_key],
-            colWidths=col_widths,
-            version=st.session_state[ver_key],
-            minRows=DEFAULT_ROWS,
-            height=500,
-            key=f"{kind}_excel_grid",
-        )
+        if toggle_paste:
+            st.session_state[f"{kind}_show_paste"] = not st.session_state.get(f"{kind}_show_paste", False)
 
-        if isinstance(comp_val, dict) and isinstance(comp_val.get("rows"), list):
-            st.session_state[rows_key] = _ensure_rows(comp_val["rows"], kind, DEFAULT_ROWS)
+        if st.session_state.get(f"{kind}_show_paste", False):
+            paste_placeholder = (
+                "Dán cột Mã số thuế / CCCD (mỗi dòng 1 mã)..."
+                if kind == "mst"
+                else "Dán các cột phân tách bằng Tab (từ Excel): Tỉnh/TP<Tab>CCCD<Tab>Họ tên..."
+            )
+            pasted_txt = st.text_area(
+                "Dữ liệu dán từ Excel",
+                height=110,
+                placeholder=paste_placeholder,
+                key=f"{kind}_paste_area",
+            )
+            p_apply, p_cancel = st.columns([1.2, 5.8])
+            with p_apply:
+                if st.button("Áp dụng dữ liệu dán", type="primary", key=f"{kind}_apply_paste"):
+                    parsed_rows = _parse_pasted_tsv(pasted_txt, kind)
+                    if parsed_rows:
+                        cur = _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS)
+                        start_idx = next(
+                            (i for i, r in enumerate(cur) if not any(str(x).strip() for x in (r.get("input") or []))),
+                            len(cur),
+                        )
+                        needed = start_idx + len(parsed_rows)
+                        while len(cur) < needed:
+                            cur.append(_empty_row(kind))
+                        out_len = len(OUTPUT_HEADERS[kind])
+                        for offset, vals in enumerate(parsed_rows):
+                            cur[start_idx + offset] = {
+                                "input": vals,
+                                "output": [""] * out_len,
+                                "status": "",
+                                "statusCode": "pending",
+                                "note": "",
+                            }
+                        st.session_state[rows_key] = _ensure_rows(cur, kind, DEFAULT_ROWS)
+                        st.session_state[f"{kind}_show_paste"] = False
+                        st.session_state[ver_key] += 1
+                        st.rerun()
+                    else:
+                        st.warning("Chưa có dữ liệu hợp lệ để áp dụng.")
+            with p_cancel:
+                if st.button("Đóng", key=f"{kind}_cancel_paste"):
+                    st.session_state[f"{kind}_show_paste"] = False
+                    st.rerun()
+
+        editor_df = _rows_to_editor_df(
+            _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS),
+            kind,
+        )
+        locked_cols = OUTPUT_HEADERS[kind] + ["Kết quả tra cứu", "Ghi chú"]
+        col_cfg = {c: st.column_config.TextColumn(c, disabled=True) for c in locked_cols}
+        for c in INPUT_HEADERS[kind]:
+            col_cfg[c] = st.column_config.TextColumn(c, disabled=False)
+
+        edited_df = st.data_editor(
+            editor_df,
+            key=f"{kind}_data_editor_{st.session_state[ver_key]}",
+            num_rows="dynamic",
+            width="stretch",
+            height=460,
+            hide_index=False,
+            column_config=col_cfg,
+        )
+        st.session_state[rows_key] = _apply_editor_df(edited_df, st.session_state[rows_key], kind)
 
     current_rows = _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS)
 
@@ -2015,7 +2135,7 @@ def _render_lookup(kind, permitted, email):
             })
 
         if invalid_msgs:
-            st.warning("Một số dòng chưa hợp lệ được đánh dấu trên lưới: " + " | ".join(invalid_msgs[:8]))
+            st.warning("Một số dòng chưa hợp lệ được đánh dấu trên bảng: " + " | ".join(invalid_msgs[:8]))
 
         if not candidate_rows:
             st.session_state[rows_key] = current_rows
@@ -2032,7 +2152,6 @@ def _render_lookup(kind, permitted, email):
         q = queue.Queue()
         stop_evt = threading.Event()
         sched = Scheduler(q)
-        row_map = {r["id"]: r for r in candidate_rows}
 
         for r in candidate_rows:
             item = cfg["make_item"](r)
@@ -2218,7 +2337,7 @@ def main():
         st.markdown("### Quyền truy cập")
         st.write("MST: " + ("Được phép" if perms.get("mst") else "Chưa cấp quyền"))
         st.write("BHXH: " + ("Được phép" if perms.get("bhxh") else "Chưa cấp quyền"))
-        if st.button("Đăng xuất", use_container_width=True):
+        if st.button("Đăng xuất", width="stretch"):
             try:
                 st.logout()
             except Exception:
