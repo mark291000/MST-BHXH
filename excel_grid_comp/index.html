@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<style>
+  * { box-sizing: border-box; font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; }
+  body { margin: 0; padding: 0; background: #ffffff; color: #1f2937; overflow: hidden; user-select: none; }
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 10px; background: #f3f6fa; border-bottom: 1px solid #cbd5e1; font-size: 12px;
+  }
+  .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .btn {
+    padding: 4px 10px; border: 1px solid #cbd5e1; border-radius: 4px; background: #ffffff;
+    color: #1f2937; font-size: 12px; font-weight: 500; cursor: pointer; transition: all .12s;
+  }
+  .btn:hover { background: #e2e8f0; border-color: #94a3b8; }
+  .btn-primary { background: #1f4e79; color: #fff; border-color: #1f4e79; }
+  .btn-primary:hover { background: #163a5c; }
+  .hint { color: #475569; font-size: 11.5px; }
+  .grid-wrap {
+    width: 100%; height: calc(100vh - 40px); overflow: auto; position: relative;
+    background: #ffffff;
+  }
+  table.excel-table {
+    border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%;
+    font-size: 12.5px; table-layout: fixed;
+  }
+  table.excel-table thead th {
+    position: sticky; top: 0; z-index: 20; background: #e9eff7; color: #0f172a;
+    font-weight: 600; border-right: 1px solid #cbd5e1; border-bottom: 2px solid #94a3b8;
+    padding: 6px 8px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  table.excel-table thead th.row-hdr-th {
+    left: 0; z-index: 30; width: 50px; min-width: 50px; max-width: 50px;
+    text-align: center; background: #dce5f2; border-right: 2px solid #94a3b8;
+  }
+  table.excel-table thead th.out-th {
+    background: #eef4fb; color: #1f4e79; border-bottom: 2px solid #2e75b6;
+  }
+  table.excel-table tbody td {
+    border-right: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0;
+    padding: 0; height: 28px; max-height: 28px; position: relative; background: #ffffff;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  table.excel-table tbody tr:nth-child(even) td { background: #fafbfd; }
+  table.excel-table tbody tr:nth-child(even) td.row-hdr { background: #eef2f7; }
+  table.excel-table tbody tr:nth-child(even) td.locked-cell { background: #f1f5f9; }
+  table.excel-table tbody td.row-hdr {
+    position: sticky; left: 0; z-index: 10; width: 50px; min-width: 50px; max-width: 50px;
+    text-align: center; background: #f1f5f9; color: #475569; font-weight: 600;
+    font-size: 11.5px; border-right: 2px solid #cbd5e1; padding: 0 4px;
+  }
+  table.excel-table tbody td.locked-cell {
+    background: #f8fafc; color: #334155; padding: 0 8px; cursor: default;
+  }
+  table.excel-table tbody td.editable-cell {
+    padding: 0 8px; cursor: cell;
+  }
+  table.excel-table tbody td.selected {
+    outline: 2px solid #2563eb; outline-offset: -2px; background: #eff6ff !important; z-index: 5;
+  }
+  table.excel-table tbody td.in-range {
+    background: #dbeafe !important;
+  }
+  .cell-input {
+    position: absolute; inset: 0; width: 100%; height: 100%; border: 2px solid #1d4ed8;
+    outline: none; padding: 0 7px; font-size: 12.5px; background: #ffffff; color: #0f172a;
+    z-index: 40;
+  }
+  .badge {
+    display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 600;
+  }
+  .st-ok { background: #dcfce7; color: #166534; }
+  .st-none { background: #fef3c7; color: #92400e; }
+  .st-err, .st-captcha { background: #fee2e2; color: #991b1b; }
+  .st-run { background: #dbeafe; color: #1e40af; }
+  .st-pending { background: #f1f5f9; color: #475569; }
+  .ctx-menu {
+    position: fixed; z-index: 999; background: #ffffff; border: 1px solid #cbd5e1;
+    border-radius: 6px; box-shadow: 0 8px 24px rgba(15,23,42,0.14); padding: 4px 0;
+    min-width: 190px; display: none; font-size: 12px;
+  }
+  .ctx-item {
+    padding: 6px 14px; cursor: pointer; display: flex; justify-content: space-between;
+  }
+  .ctx-item:hover { background: #eff6ff; color: #1d4ed8; }
+  .ctx-sep { height: 1px; background: #e2e8f0; margin: 4px 0; }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <div class="toolbar-left">
+    <button class="btn btn-primary" id="btnAddRows">+ Thêm 20 dòng</button>
+    <button class="btn" id="btnCopySel">Copy vùng chọn (Ctrl+C)</button>
+    <button class="btn" id="btnClearSel">Xóa nội dung ô chọn (Del)</button>
+    <button class="btn" id="btnTrimEmpty">Thu gọn dòng trống</button>
+  </div>
+  <div class="toolbar-right">
+    <span class="hint" id="selInfo">Ô: A1 | Dán trực tiếp từ Excel bằng Ctrl+V</span>
+  </div>
+</div>
+
+<div class="grid-wrap" id="gridWrap" tabindex="0">
+  <table class="excel-table" id="excelTable">
+    <thead id="tableHead"></thead>
+    <tbody id="tableBody"></tbody>
+  </table>
+</div>
+
+<div class="ctx-menu" id="ctxMenu">
+  <div class="ctx-item" id="ctxCopy"><span>Sao chép</span><span>Ctrl+C</span></div>
+  <div class="ctx-item" id="ctxPaste"><span>Dán từ Excel</span><span>Ctrl+V</span></div>
+  <div class="ctx-item" id="ctxClear"><span>Xóa vùng chọn</span><span>Del</span></div>
+  <div class="ctx-sep"></div>
+  <div class="ctx-item" id="ctxInsertAbove"><span>Chèn 1 dòng phía trên</span><span></span></div>
+  <div class="ctx-item" id="ctxDeleteRow"><span>Xóa dòng đang chọn</span><span></span></div>
+</div>
+
+<script>
+(function() {
+  const SEND_DELAY_MS = 180;
+  let state = {
+    inputHeaders: [],
+    outputHeaders: [],
+    rows: [],         // array of { input: [...], output: [...], status: "", statusCode: "pending", note: "" }
+    colWidths: [],
+    version: 0
+  };
+  let activeCell = { r: 0, c: 0 };
+  let anchorCell = { r: 0, c: 0 };
+  let isDragging = false;
+  let editing = null; // { r, c, inputEl }
+  let sendTimer = null;
+  let lastRenderedVersion = -1;
+
+  function sendToStreamlit(payload) {
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:setComponentValue",
+      value: payload
+    }, "*");
+  }
+
+  function scheduleSync() {
+    if (sendTimer) clearTimeout(sendTimer);
+    sendTimer = setTimeout(() => {
+      sendToStreamlit({
+        rows: state.rows.map(r => ({
+          input: r.input,
+          output: r.output,
+          status: r.status,
+          statusCode: r.statusCode,
+          note: r.note
+        })),
+        ts: Date.now()
+      });
+    }, SEND_DELAY_MS);
+  }
+
+  function notifyReady(height) {
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:componentReady",
+      apiVersion: 1
+    }, "*");
+    if (height) {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setFrameHeight",
+        height: height
+      }, "*");
+    }
+  }
+
+  function colLetter(idx) {
+    let s = "";
+    let n = idx;
+    while (n >= 0) {
+      s = String.fromCharCode((n % 26) + 65) + s;
+      n = Math.floor(n / 26) - 1;
+    }
+    return s;
+  }
+
+  function totalCols() {
+    return state.inputHeaders.length + state.outputHeaders.length + 2; // + Kết quả tra cứu + Ghi chú
+  }
+
+  function allHeaders() {
+    return [
+      ...state.inputHeaders.map((h, i) => ({ title: h, locked: false, kind: "in", idx: i })),
+      ...state.outputHeaders.map((h, i) => ({ title: h + " 🔒", locked: true, kind: "out", idx: i })),
+      { title: "Kết quả tra cứu 🔒", locked: true, kind: "status", idx: 0 },
+      { title: "Ghi chú 🔒", locked: true, kind: "note", idx: 0 }
+    ];
+  }
+
+  function ensureMinRows(minCount) {
+    const inLen = state.inputHeaders.length;
+    const outLen = state.outputHeaders.length;
+    while (state.rows.length < minCount) {
+      state.rows.push({
+        input: new Array(inLen).fill(""),
+        output: new Array(outLen).fill(""),
+        status: "",
+        statusCode: "pending",
+        note: ""
+      });
+    }
+  }
+
+  function getCellValue(r, c) {
+    const row = state.rows[r];
+    if (!row) return "";
+    const inLen = state.inputHeaders.length;
+    const outLen = state.outputHeaders.length;
+    if (c < inLen) return row.input[c] || "";
+    if (c < inLen + outLen) return row.output[c - inLen] || "";
+    if (c === inLen + outLen) return row.status || "";
+    return row.note || "";
+  }
+
+  function setInputCellValue(r, c, val) {
+    if (c < 0 || c >= state.inputHeaders.length) return;
+    ensureMinRows(r + 1);
+    state.rows[r].input[c] = String(val ?? "");
+  }
+
+  function updateSelInfo() {
+    const r1 = Math.min(activeCell.r, anchorCell.r);
+    const r2 = Math.max(activeCell.r, anchorCell.r);
+    const c1 = Math.min(activeCell.c, anchorCell.c);
+    const c2 = Math.max(activeCell.c, anchorCell.c);
+    const ref = `${colLetter(activeCell.c)}${activeCell.r + 1}`;
+    const span = (r1 !== r2 || c1 !== c2)
+      ? ` (${r2 - r1 + 1}x${c2 - c1 + 1})`
+      : "";
+    const lockedNote = c1 >= state.inputHeaders.length ? " [Cột kết quả chỉ đọc]" : "";
+    document.getElementById("selInfo").textContent =
+      `Ô: ${ref}${span}${lockedNote} | Dán trực tiếp từ Excel bằng Ctrl+V`;
+  }
+
+  function isCellInRange(r, c) {
+    const r1 = Math.min(activeCell.r, anchorCell.r);
+    const r2 = Math.max(activeCell.r, anchorCell.r);
+    const c1 = Math.min(activeCell.c, anchorCell.c);
+    const c2 = Math.max(activeCell.c, anchorCell.c);
+    return r >= r1 && r <= r2 && c >= c1 && c <= c2;
+  }
+
+  function refreshSelectionClasses() {
+    const tds = document.querySelectorAll("table.excel-table tbody td[data-r]");
+    tds.forEach(td => {
+      const r = parseInt(td.dataset.r, 10);
+      const c = parseInt(td.dataset.c, 10);
+      td.classList.toggle("selected", r === activeCell.r && c === activeCell.c);
+      td.classList.toggle("in-range", isCellInRange(r, c) && !(r === activeCell.r && c === activeCell.c));
+    });
+    updateSelInfo();
+  }
+
+  function renderCellContent(td, r, c) {
+    const inLen = state.inputHeaders.length;
+    const outLen = state.outputHeaders.length;
+    const row = state.rows[r] || { input: [], output: [], status: "", statusCode: "pending", note: "" };
+    if (c < inLen) {
+      td.textContent = row.input[c] || "";
+    } else if (c < inLen + outLen) {
+      td.textContent = row.output[c - inLen] || "";
+    } else if (c === inLen + outLen) {
+      td.innerHTML = "";
+      if (row.status) {
+        const span = document.createElement("span");
+        const code = row.statusCode || "pending";
+        span.className = "badge st-" + code;
+        span.textContent = row.status;
+        td.appendChild(span);
+      }
+    } else {
+      td.textContent = row.note || "";
+    }
+  }
+
+  function renderGrid() {
+    const headers = allHeaders();
+    const thead = document.getElementById("tableHead");
+    const tbody = document.getElementById("tableBody");
+    thead.innerHTML = "";
+    tbody.innerHTML = "";
+
+    const trHead = document.createElement("tr");
+    const thNum = document.createElement("th");
+    thNum.className = "row-hdr-th";
+    thNum.textContent = "#";
+    trHead.appendChild(thNum);
+
+    headers.forEach((h, idx) => {
+      const th = document.createElement("th");
+      th.textContent = `${colLetter(idx)} · ${h.title}`;
+      th.title = h.title;
+      const w = state.colWidths[idx] || (h.kind === "note" ? 240 : h.kind === "out" ? 165 : 185);
+      th.style.width = w + "px";
+      th.style.minWidth = w + "px";
+      if (h.locked) th.classList.add("out-th");
+      trHead.appendChild(th);
+    });
+    thead.appendChild(trHead);
+
+    for (let r = 0; r < state.rows.length; r++) {
+      const tr = document.createElement("tr");
+      const tdNum = document.createElement("td");
+      tdNum.className = "row-hdr";
+      tdNum.textContent = String(r + 1);
+      tdNum.addEventListener("click", () => {
+        commitEditor();
+        activeCell = { r, c: 0 };
+        anchorCell = { r, c: headers.length - 1 };
+        refreshSelectionClasses();
+      });
+      tr.appendChild(tdNum);
+
+      for (let c = 0; c < headers.length; c++) {
+        const h = headers[c];
+        const td = document.createElement("td");
+        td.dataset.r = String(r);
+        td.dataset.c = String(c);
+        td.classList.add(h.locked ? "locked-cell" : "editable-cell");
+        if (r === activeCell.r && c === activeCell.c) td.classList.add("selected");
+        else if (isCellInRange(r, c)) td.classList.add("in-range");
+
+        renderCellContent(td, r, c);
+
+        td.addEventListener("mousedown", (e) => {
+          if (e.button === 2) return;
+          if (editing && (editing.r !== r || editing.c !== c)) {
+            commitEditor();
+          }
+          isDragging = true;
+          activeCell = { r, c };
+          if (!e.shiftKey) anchorCell = { r, c };
+          refreshSelectionClasses();
+        });
+
+        td.addEventListener("mouseenter", () => {
+          if (!isDragging) return;
+          activeCell = { r, c };
+          refreshSelectionClasses();
+        });
+
+        td.addEventListener("dblclick", () => {
+          if (!h.locked) startEditing(r, c, td);
+        });
+
+        td.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          if (!isCellInRange(r, c)) {
+            activeCell = { r, c };
+            anchorCell = { r, c };
+            refreshSelectionClasses();
+          }
+          showContextMenu(e.clientX, e.clientY);
+        });
+
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    updateSelInfo();
+  }
+
+  function startEditing(r, c, tdEl, initialChar) {
+    if (c >= state.inputHeaders.length) return;
+    commitEditor();
+    const td = tdEl || document.querySelector(`table.excel-table tbody td[data-r="${r}"][data-c="${c}"]`);
+    if (!td) return;
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "cell-input";
+    inp.value = initialChar !== undefined ? initialChar : (state.rows[r]?.input[c] || "");
+    td.innerHTML = "";
+    td.appendChild(inp);
+    inp.focus();
+    if (initialChar === undefined) inp.select();
+    editing = { r, c, inputEl: inp };
+
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitEditor();
+        moveSelection(1, 0, false);
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        commitEditor();
+        moveSelection(0, e.shiftKey ? -1 : 1, false);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancelEditor();
+      }
+    });
+    inp.addEventListener("blur", () => {
+      if (editing && editing.r === r && editing.c === c) {
+        commitEditor();
+      }
+    });
+  }
+
+  function commitEditor() {
+    if (!editing) return;
+    const { r, c, inputEl } = editing;
+    const val = inputEl.value;
+    editing = null;
+    setInputCellValue(r, c, val);
+    const td = document.querySelector(`table.excel-table tbody td[data-r="${r}"][data-c="${c}"]`);
+    if (td) {
+      td.innerHTML = "";
+      renderCellContent(td, r, c);
+    }
+    scheduleSync();
+  }
+
+  function cancelEditor() {
+    if (!editing) return;
+    const { r, c } = editing;
+    editing = null;
+    const td = document.querySelector(`table.excel-table tbody td[data-r="${r}"][data-c="${c}"]`);
+    if (td) {
+      td.innerHTML = "";
+      renderCellContent(td, r, c);
+    }
+  }
+
+  function moveSelection(dr, dc, extend) {
+    const maxR = Math.max(0, state.rows.length - 1);
+    const maxC = Math.max(0, totalCols() - 1);
+    const nr = Math.min(maxR, Math.max(0, activeCell.r + dr));
+    const nc = Math.min(maxC, Math.max(0, activeCell.c + dc));
+    activeCell = { r: nr, c: nc };
+    if (!extend) anchorCell = { r: nr, c: nc };
+    refreshSelectionClasses();
+    const td = document.querySelector(`table.excel-table tbody td[data-r="${nr}"][data-c="${nc}"]`);
+    if (td) td.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function clearSelectedCells() {
+    commitEditor();
+    const r1 = Math.min(activeCell.r, anchorCell.r);
+    const r2 = Math.max(activeCell.r, anchorCell.r);
+    const c1 = Math.min(activeCell.c, anchorCell.c);
+    const c2 = Math.max(activeCell.c, anchorCell.c);
+    let changed = false;
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= Math.min(c2, state.inputHeaders.length - 1); c++) {
+        setInputCellValue(r, c, "");
+        const td = document.querySelector(`table.excel-table tbody td[data-r="${r}"][data-c="${c}"]`);
+        if (td) { td.innerHTML = ""; renderCellContent(td, r, c); }
+        changed = true;
+      }
+    }
+    if (changed) scheduleSync();
+  }
+
+  function copySelectedCells() {
+    commitEditor();
+    const r1 = Math.min(activeCell.r, anchorCell.r);
+    const r2 = Math.max(activeCell.r, anchorCell.r);
+    const c1 = Math.min(activeCell.c, anchorCell.c);
+    const c2 = Math.max(activeCell.c, anchorCell.c);
+    const lines = [];
+    for (let r = r1; r <= r2; r++) {
+      const rowCells = [];
+      for (let c = c1; c <= c2; c++) {
+        rowCells.push(getCellValue(r, c));
+      }
+      lines.push(rowCells.join("	"));
+    }
+    const text = lines.join("
+");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+  }
+
+  function pasteFromText(rawText) {
+    if (!rawText) return;
+    commitEditor();
+    const normalized = rawText.replace(/
+/g, "
+").replace(//g, "
+");
+    const lines = normalized.split("
+");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    const startR = activeCell.r;
+    const startC = Math.min(activeCell.c, Math.max(0, state.inputHeaders.length - 1));
+    ensureMinRows(startR + lines.length + 5);
+
+    lines.forEach((line, rOff) => {
+      const cells = line.split("	");
+      cells.forEach((cellVal, cOff) => {
+        const targetC = startC + cOff;
+        if (targetC < state.inputHeaders.length) {
+          setInputCellValue(startR + rOff, targetC, cellVal.trim());
+        }
+      });
+    });
+    renderGrid();
+    scheduleSync();
+  }
+
+  function addRows(count) {
+    commitEditor();
+    ensureMinRows(state.rows.length + count);
+    renderGrid();
+    scheduleSync();
+  }
+
+  function trimEmptyRows() {
+    commitEditor();
+    const nonEmpty = state.rows.filter(r =>
+      (r.input || []).some(v => String(v || "").trim() !== "") ||
+      (r.output || []).some(v => String(v || "").trim() !== "") ||
+      String(r.status || "").trim() !== ""
+    );
+    state.rows = nonEmpty;
+    ensureMinRows(20);
+    activeCell = { r: 0, c: 0 };
+    anchorCell = { r: 0, c: 0 };
+    renderGrid();
+    scheduleSync();
+  }
+
+  function insertRowAbove() {
+    commitEditor();
+    const inLen = state.inputHeaders.length;
+    const outLen = state.outputHeaders.length;
+    state.rows.splice(activeCell.r, 0, {
+      input: new Array(inLen).fill(""),
+      output: new Array(outLen).fill(""),
+      status: "",
+      statusCode: "pending",
+      note: ""
+    });
+    renderGrid();
+    scheduleSync();
+  }
+
+  function deleteCurrentRow() {
+    commitEditor();
+    if (state.rows.length > 1) {
+      state.rows.splice(activeCell.r, 1);
+      ensureMinRows(20);
+      activeCell.r = Math.min(activeCell.r, state.rows.length - 1);
+      anchorCell = { ...activeCell };
+      renderGrid();
+      scheduleSync();
+    }
+  }
+
+  const ctxMenu = document.getElementById("ctxMenu");
+  function showContextMenu(x, y) {
+    ctxMenu.style.display = "block";
+    ctxMenu.style.left = Math.min(x, window.innerWidth - 210) + "px";
+    ctxMenu.style.top = Math.min(y, window.innerHeight - 170) + "px";
+  }
+  document.addEventListener("click", () => { ctxMenu.style.display = "none"; });
+
+  document.getElementById("ctxCopy").addEventListener("click", copySelectedCells);
+  document.getElementById("ctxPaste").addEventListener("click", async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      pasteFromText(txt);
+    } catch (_) {
+      document.getElementById("selInfo").textContent = "Nhấn Ctrl+V để dán dữ liệu từ Excel";
+    }
+  });
+  document.getElementById("ctxClear").addEventListener("click", clearSelectedCells);
+  document.getElementById("ctxInsertAbove").addEventListener("click", insertRowAbove);
+  document.getElementById("ctxDeleteRow").addEventListener("click", deleteCurrentRow);
+
+  document.getElementById("btnAddRows").addEventListener("click", () => addRows(20));
+  document.getElementById("btnCopySel").addEventListener("click", copySelectedCells);
+  document.getElementById("btnClearSel").addEventListener("click", clearSelectedCells);
+  document.getElementById("btnTrimEmpty").addEventListener("click", trimEmptyRows);
+
+  document.addEventListener("mouseup", () => { isDragging = false; });
+
+  document.addEventListener("paste", (e) => {
+    if (editing) return;
+    const clip = (e.clipboardData || window.clipboardData);
+    if (!clip) return;
+    const txt = clip.getData("text/plain");
+    if (txt) {
+      e.preventDefault();
+      pasteFromText(txt);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (editing) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      copySelectedCells();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+      return; // handled by paste event
+    }
+    if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      clearSelectedCells();
+      return;
+    }
+    if (e.key === "ArrowDown") { e.preventDefault(); moveSelection(1, 0, e.shiftKey); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); moveSelection(-1, 0, e.shiftKey); }
+    else if (e.key === "ArrowRight" || e.key === "Tab") { e.preventDefault(); moveSelection(0, 1, e.shiftKey); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); moveSelection(0, -1, e.shiftKey); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      if (activeCell.c < state.inputHeaders.length) startEditing(activeCell.r, activeCell.c);
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+      if (activeCell.c < state.inputHeaders.length) {
+        startEditing(activeCell.r, activeCell.c, null, e.key);
+      }
+    }
+  });
+
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "streamlit:render" || !data.args) return;
+    const args = data.args;
+    const incomingVer = args.version ?? 0;
+    const shouldReplace = incomingVer !== lastRenderedVersion;
+    state.inputHeaders = args.inputHeaders || [];
+    state.outputHeaders = args.outputHeaders || [];
+    state.colWidths = args.colWidths || [];
+    if (shouldReplace) {
+      state.rows = JSON.parse(JSON.stringify(args.rows || []));
+      ensureMinRows(args.minRows || 25);
+      lastRenderedVersion = incomingVer;
+      renderGrid();
+    }
+    notifyReady(args.height || 520);
+  });
+
+  notifyReady(520);
+})();
+</script>
+</body>
+</html>

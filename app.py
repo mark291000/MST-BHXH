@@ -1613,8 +1613,9 @@ BHXH_CFG = {
 
 # ============================ STREAMLIT UI ============================
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 st.set_page_config(
@@ -1624,9 +1625,12 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+_COMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "excel_grid_comp")
+_excel_grid_component = components.declare_component("excel_grid", path=_COMP_DIR)
 
 STATUS_LABELS = {
     "pending": "Chưa xử lý",
+    "run": "Đang tra cứu",
     "ok": "Thành công",
     "none": "Không có dữ liệu",
     "captcha": "Không giải được captcha",
@@ -1640,9 +1644,60 @@ INPUT_HEADERS = {
     "mst": ["Mã số thuế / CCCD"],
     "bhxh": ["Tỉnh/TP", "CCCD", "Họ tên"],
 }
+DEFAULT_ROWS = 25
+
+
+def _empty_row(kind):
+    return {
+        "input": [""] * len(INPUT_HEADERS[kind]),
+        "output": [""] * len(OUTPUT_HEADERS[kind]),
+        "status": "",
+        "statusCode": "pending",
+        "note": "",
+    }
+
+
+def _ensure_rows(rows, kind, min_rows=DEFAULT_ROWS):
+    in_len = len(INPUT_HEADERS[kind])
+    out_len = len(OUTPUT_HEADERS[kind])
+    out = []
+    for r in (rows or []):
+        inp = [str(x or "") for x in (r.get("input") or [])[:in_len]]
+        inp += [""] * max(0, in_len - len(inp))
+        oup = [str(x or "") for x in (r.get("output") or [])[:out_len]]
+        oup += [""] * max(0, out_len - len(oup))
+        st_code = str(r.get("statusCode") or "pending")
+        st_txt = str(r.get("status") or "")
+        note_txt = str(r.get("note") or "")
+        out.append({
+            "input": inp,
+            "output": oup,
+            "status": st_txt,
+            "statusCode": st_code,
+            "note": note_txt,
+        })
+    while len(out) < min_rows:
+        out.append(_empty_row(kind))
+    return out
+
+
+def _normalize_row_inputs(rows, kind):
+    cols = INPUT_HEADERS[kind]
+    for r in rows:
+        vals = list(r.get("input") or [""] * len(cols))
+        vals += [""] * max(0, len(cols) - len(vals))
+        if kind == "mst":
+            r["input"] = [mst_norm("code", vals[0])]
+        else:
+            r["input"] = [
+                bhxh_norm("tinh", vals[0]),
+                bhxh_norm("cccd", vals[1]),
+                bhxh_norm("ten", vals[2]),
+            ]
+    return rows
+
 
 def _claim(user, key, default=None):
-    """Đọc claim OIDC tương thích AttrDict/dict của Streamlit."""
     try:
         return user.get(key, default)
     except Exception:
@@ -1650,7 +1705,6 @@ def _claim(user, key, default=None):
 
 
 def _google_identity():
-    """Chỉ chấp nhận email đã xác minh do Google OIDC cung cấp."""
     try:
         user = st.user
         if not getattr(user, "is_logged_in", False):
@@ -1698,9 +1752,10 @@ def _check_user_access(email):
         st.stop()
     return perms
 
+
 def _load_upload(uploaded_file, kind):
     if uploaded_file is None:
-        return pd.DataFrame(columns=INPUT_HEADERS[kind])
+        return _ensure_rows([], kind)
     name = uploaded_file.name.lower()
     try:
         if name.endswith(".csv"):
@@ -1713,53 +1768,52 @@ def _load_upload(uploaded_file, kind):
             df = pd.read_excel(uploaded_file, dtype=str).fillna("")
     except Exception as exc:
         st.error(f"Không đọc được file: {exc}")
-        return pd.DataFrame(columns=INPUT_HEADERS[kind])
+        return _ensure_rows([], kind)
 
-    # Map by common header names; if headers don't match, use the first expected columns.
     expected = INPUT_HEADERS[kind]
     normalized = {strip_accents(str(c)).lower().replace(" ", "").replace("/", ""): c for c in df.columns}
     aliases = {
-        "mst": [
-            ("masothuecccd", "masothue", "mst", "cccd", "mãsốthuếcccd"),
-        ],
+        "mst": [("masothuecccd", "masothue", "mst", "cccd")],
         "bhxh": [
             ("tinhtp", "tinh", "thanhpho", "province"),
             ("cccd", "socccd", "cmnd", "sohochieu"),
             ("hoten", "hovaten", "ten", "fullname"),
         ],
     }
-    mapped = {}
+    mapped_cols = []
     for idx, options in enumerate(aliases[kind]):
         found = next((normalized[o] for o in options if o in normalized), None)
         if found is not None:
-            mapped[expected[idx]] = df[found].astype(str)
+            mapped_cols.append([str(x or "") for x in df[found].tolist()])
         elif idx < len(df.columns):
-            mapped[expected[idx]] = df.iloc[:, idx].astype(str)
+            mapped_cols.append([str(x or "") for x in df.iloc[:, idx].tolist()])
         else:
-            mapped[expected[idx]] = ""
-    return pd.DataFrame(mapped).fillna("")
+            mapped_cols.append([""] * len(df))
 
-def _normalize_input(df, kind):
-    cols = INPUT_HEADERS[kind]
-    out = df.reindex(columns=cols, fill_value="").fillna("").astype(str)
-    for _, row in out.iterrows():
-        pass
-    if kind == "mst":
-        out[cols[0]] = out[cols[0]].map(lambda x: mst_norm("code", x))
-    else:
-        out["Tỉnh/TP"] = out["Tỉnh/TP"].map(lambda x: bhxh_norm("tinh", x))
-        out["CCCD"] = out["CCCD"].map(lambda x: bhxh_norm("cccd", x))
-        out["Họ tên"] = out["Họ tên"].map(lambda x: bhxh_norm("ten", x))
-    return out
+    n_rows = max((len(col) for col in mapped_cols), default=0)
+    out_len = len(OUTPUT_HEADERS[kind])
+    rows = []
+    for r_i in range(n_rows):
+        inp = [mapped_cols[c_i][r_i] if r_i < len(mapped_cols[c_i]) else "" for c_i in range(len(expected))]
+        rows.append({
+            "input": inp,
+            "output": [""] * out_len,
+            "status": "",
+            "statusCode": "pending",
+            "note": "",
+        })
+    return _normalize_row_inputs(_ensure_rows(rows, kind), kind)
 
-def _validate_row(row, kind):
+
+def _validate_row_vals(vals, kind):
     if kind == "mst":
-        return mst_validate([row.get("Mã số thuế / CCCD", "")])
+        return mst_validate([vals[0] if len(vals) > 0 else ""])
     return bhxh_validate([
-        row.get("Tỉnh/TP", ""),
-        row.get("CCCD", ""),
-        row.get("Họ tên", ""),
+        vals[0] if len(vals) > 0 else "",
+        vals[1] if len(vals) > 1 else "",
+        vals[2] if len(vals) > 2 else "",
     ])
+
 
 def _report_usage(count, email):
     try:
@@ -1784,43 +1838,28 @@ def _report_usage(count, email):
     except Exception:
         pass
 
-def _run_mst_one(sess, ctx, code):
-    return mst_lookup(sess, ctx, {"key": 1, "code": code})
 
-def _run_bhxh_one(sess, ctx, province, cccd, name):
-    if province:
-        item = {"key": 1, "tinh": province, "cccd": cccd, "ten": name}
-        return bhxh_lookup(sess, ctx, item)
-    # Keep the original automatic province search order based on CCCD prefix.
-    plan = auto_province_plan(cccd)
-    accumulated = []
-    saw_captcha = False
-    saw_error = False
-    item = {"key": 1, "tinh": "", "cccd": cccd, "ten": name, "auto": True}
-    for nk in plan:
-        rows, kind, sess = bhxh_try_province(sess, ctx, item, nk)
-        if kind == "ok" and rows:
-            return _bhxh_rows(rows), "ok", ST_OK
-        if kind == "captcha":
-            saw_captcha = True
-        elif kind == "err":
-            saw_error = True
-    if saw_captcha:
-        return [], "captcha", ST_CAPTCHA
-    if saw_error:
-        return [], "err", "Lỗi: không thể hoàn tất dò Tỉnh/TP tự động"
-    return [], "none", "Không có kết quả"
+def _rows_to_dataframe(rows, kind):
+    in_cols = INPUT_HEADERS[kind]
+    out_cols = OUTPUT_HEADERS[kind]
+    headers = ["STT"] + in_cols + out_cols + ["Kết quả tra cứu", "Ghi chú"]
+    data = []
+    stt = 0
+    for r in rows:
+        inp = r.get("input") or []
+        oup = r.get("output") or []
+        st_txt = r.get("status") or ""
+        if not any(str(x).strip() for x in inp) and not any(str(x).strip() for x in oup) and not st_txt.strip():
+            continue
+        stt += 1
+        data.append(
+            [stt]
+            + [str(inp[i] if i < len(inp) else "") for i in range(len(in_cols))]
+            + [str(oup[j] if j < len(oup) else "") for j in range(len(out_cols))]
+            + [str(st_txt), str(r.get("note") or "")]
+        )
+    return pd.DataFrame(data, columns=headers)
 
-def _make_result_frame(records, kind):
-    cols = ["STT"] + INPUT_HEADERS[kind] + OUTPUT_HEADERS[kind] + ["Kết quả tra cứu", "Ghi chú"]
-    rows = []
-    for idx, rec in enumerate(records, 1):
-        base = [idx] + [rec.get(c, "") for c in INPUT_HEADERS[kind]]
-        result_rows = rec.get("results") or [[]]
-        for result in result_rows:
-            rows.append(base + [result[j] if j < len(result) else "" for j in range(len(OUTPUT_HEADERS[kind]))]
-                        + [STATUS_LABELS.get(rec.get("status"), rec.get("status", "")), rec.get("note", "")])
-    return pd.DataFrame(rows, columns=cols)
 
 def _excel_bytes(df, kind):
     wb = Workbook()
@@ -1855,259 +1894,266 @@ def _excel_bytes(df, kind):
     bio.seek(0)
     return bio.getvalue()
 
+
 def _init_state():
-    defaults = {
-        "mst_input": pd.DataFrame(columns=INPUT_HEADERS["mst"]),
-        "bhxh_input": pd.DataFrame(columns=INPUT_HEADERS["bhxh"]),
-        "mst_results": [],
-        "bhxh_results": [],
-        "mst_done": False,
-        "bhxh_done": False,
-    }
-    for key, value in defaults.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
+    for kind in ("mst", "bhxh"):
+        if f"{kind}_sheet_rows" not in st.session_state:
+            st.session_state[f"{kind}_sheet_rows"] = _ensure_rows([], kind, DEFAULT_ROWS)
+        if f"{kind}_sheet_ver" not in st.session_state:
+            st.session_state[f"{kind}_sheet_ver"] = 1
+        if f"{kind}_last_source_sig" not in st.session_state:
+            st.session_state[f"{kind}_last_source_sig"] = {}
+
 
 def _render_lookup(kind, permitted, email):
-    """Streamlit presentation layer. Lookup/OCR/province algorithms remain sourced from desktop."""
     cfg = MST_CFG if kind == "mst" else BHXH_CFG
-    title = cfg["tab"]
-    state_key = f"{kind}_input"
-    result_key = f"{kind}_results"
-    st.subheader(title)
+    rows_key = f"{kind}_sheet_rows"
+    ver_key = f"{kind}_sheet_ver"
+    sig_key = f"{kind}_last_source_sig"
 
+    st.subheader(cfg["tab"])
     if not permitted:
         st.warning("Tài khoản chưa được cấp quyền sử dụng chức năng này.")
         return
 
-    st.caption(
-        "Nhập hoặc dán dữ liệu trực tiếp vào bảng, hoặc tải file Excel/CSV. "
-        "Các cột kết quả được khóa và có thể xuất Excel."
-    )
-
     with st.container(border=True):
-        st.markdown("**Danh sách tra cứu**")
-        uploaded = st.file_uploader(
-            "Tải file Excel / CSV",
-            type=["xlsx", "xlsm", "xls", "csv"],
-            key=f"{kind}_upload",
-        )
-        c_load, c_template, c_spacer = st.columns([1.2, 1.2, 4])
+        c_up, c_load, c_tpl, c_start, c_retry, c_clear = st.columns([2.2, 1.0, 1.0, 1.35, 1.25, 1.0])
+        with c_up:
+            uploaded = st.file_uploader(
+                "Tải file Excel / CSV",
+                type=["xlsx", "xlsm", "xls", "csv"],
+                key=f"{kind}_upload",
+                label_visibility="collapsed",
+            )
         with c_load:
-            if st.button("Nạp dữ liệu từ file", key=f"{kind}_load", use_container_width=True):
-                if uploaded is None:
-                    st.warning("Vui lòng chọn file trước khi nạp.")
-                else:
-                    st.session_state[state_key] = _normalize_input(_load_upload(uploaded, kind), kind)
-                    st.session_state[result_key] = []
-                    st.rerun()
-        with c_template:
+            do_load = st.button("Nạp file", key=f"{kind}_load", use_container_width=True)
+        with c_tpl:
             template_df = pd.DataFrame(columns=INPUT_HEADERS[kind])
             st.download_button(
-                "Tải file mẫu",
+                "File mẫu",
                 data=_excel_bytes(template_df, kind),
                 file_name=f"Mau_Nhap_{kind.upper()}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key=f"{kind}_template",
                 use_container_width=True,
             )
+        with c_start:
+            start = st.button("▶ Bắt đầu tra cứu", type="primary", key=f"{kind}_start", use_container_width=True)
+        with c_retry:
+            retry_all = st.button("↻ Tra cứu lại hết", key=f"{kind}_retry_all", use_container_width=True)
+        with c_clear:
+            clear = st.button("Xóa trắng", key=f"{kind}_clear", use_container_width=True)
 
-        st.markdown("**Dữ liệu đầu vào**")
-        edited = st.data_editor(
-            st.session_state[state_key],
-            num_rows="dynamic",
-            use_container_width=True,
-            hide_index=True,
-            key=f"{kind}_editor",
-            column_config={c: st.column_config.TextColumn(c) for c in INPUT_HEADERS[kind]},
+        if do_load:
+            if uploaded is None:
+                st.warning("Vui lòng chọn file Excel hoặc CSV trước khi bấm Nạp file.")
+            else:
+                st.session_state[rows_key] = _load_upload(uploaded, kind)
+                st.session_state[sig_key] = {}
+                st.session_state[ver_key] += 1
+                st.rerun()
+
+        if clear:
+            st.session_state[rows_key] = _ensure_rows([], kind, DEFAULT_ROWS)
+            st.session_state[sig_key] = {}
+            st.session_state[ver_key] += 1
+            st.rerun()
+
+        col_widths = (
+            [240, 150, 260, 220, 180, 150, 240]
+            if kind == "mst"
+            else [180, 160, 200, 145, 95, 95, 145, 250, 160, 220]
         )
-        st.session_state[state_key] = _normalize_input(edited, kind)
 
-        a, b, c = st.columns([1.25, 1.15, 3.6])
-        with a:
-            start = st.button("▶ Bắt đầu tra cứu", type="primary",
-                              key=f"{kind}_start", use_container_width=True)
-        with b:
-            clear = st.button("Xóa tất cả", key=f"{kind}_clear", use_container_width=True)
-        with c:
-            retry_all = st.button("↻ Tra cứu lại toàn bộ dòng đã có kết quả",
-                                  key=f"{kind}_retry_all", use_container_width=True)
+        comp_val = _excel_grid_component(
+            inputHeaders=INPUT_HEADERS[kind],
+            outputHeaders=OUTPUT_HEADERS[kind],
+            rows=st.session_state[rows_key],
+            colWidths=col_widths,
+            version=st.session_state[ver_key],
+            minRows=DEFAULT_ROWS,
+            height=500,
+            key=f"{kind}_excel_grid",
+        )
 
-    if clear:
-        st.session_state[result_key] = []
-        st.session_state[f"{kind}_done"] = False
-        st.session_state[state_key] = pd.DataFrame(columns=INPUT_HEADERS[kind])
+        if isinstance(comp_val, dict) and isinstance(comp_val.get("rows"), list):
+            st.session_state[rows_key] = _ensure_rows(comp_val["rows"], kind, DEFAULT_ROWS)
+
+    current_rows = _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS)
+
+    if start or retry_all:
+        _normalize_row_inputs(current_rows, kind)
+        st.session_state[rows_key] = current_rows
+
+        candidate_rows = []
+        invalid_msgs = []
+        last_sigs = st.session_state.get(sig_key, {})
+        new_sigs = dict(last_sigs)
+
+        for idx, r_obj in enumerate(current_rows):
+            row_id = idx + 1
+            vals = list(r_obj.get("input") or [])
+            if not any(str(v).strip() for v in vals):
+                continue
+            err = _validate_row_vals(vals, kind)
+            if err:
+                r_obj["status"] = err
+                r_obj["statusCode"] = "err"
+                r_obj["note"] = err
+                invalid_msgs.append(f"Dòng {row_id}: {err}")
+                continue
+
+            sig_tuple = tuple(vals)
+            prev_sig = last_sigs.get(str(row_id))
+            prev_code = r_obj.get("statusCode")
+            if not retry_all and prev_sig == sig_tuple and prev_code in ("ok", "none"):
+                continue
+
+            candidate_rows.append({
+                "id": row_id,
+                "vals": vals,
+            })
+
+        if invalid_msgs:
+            st.warning("Một số dòng chưa hợp lệ được đánh dấu trên lưới: " + " | ".join(invalid_msgs[:8]))
+
+        if not candidate_rows:
+            st.session_state[rows_key] = current_rows
+            st.session_state[ver_key] += 1
+            st.info("Không có dòng mới/lỗi nào cần tra cứu (hoặc chưa có dữ liệu hợp lệ).")
+            st.rerun()
+
+        for c_row in candidate_rows:
+            r_idx = c_row["id"] - 1
+            current_rows[r_idx]["status"] = STATUS_LABELS["pending"]
+            current_rows[r_idx]["statusCode"] = "pending"
+            current_rows[r_idx]["note"] = ""
+
+        q = queue.Queue()
+        stop_evt = threading.Event()
+        sched = Scheduler(q)
+        row_map = {r["id"]: r for r in candidate_rows}
+
+        for r in candidate_rows:
+            item = cfg["make_item"](r)
+            if kind == "bhxh" and item.get("auto"):
+                plan = auto_province_plan(item["cccd"])
+                sched.add_auto(item, plan, ["todo"] * len(plan))
+            else:
+                sched.add_full(item)
+
+        worker_count = min(N_WORKERS, len(candidate_rows))
+        workers = [
+            threading.Thread(
+                target=run_worker,
+                args=(cfg, sched, q, stop_evt, i),
+                daemon=True,
+            )
+            for i in range(worker_count)
+        ]
+
+        prog = st.progress(0, text="Đang khởi tạo OCR & kết nối máy chủ...")
+        status_msg = st.empty()
+        done_workers = 0
+        completed_ids = set()
+        reasons = []
+        processed_count = 0
+
+        for w in workers:
+            w.start()
+
+        while done_workers < worker_count:
+            try:
+                msg = q.get(timeout=0.25)
+            except queue.Empty:
+                continue
+
+            ev = msg[0]
+            if ev == "prov_found":
+                _, rid, prov_name = msg
+                r_idx = rid - 1
+                if 0 <= r_idx < len(current_rows):
+                    current_rows[r_idx]["input"][0] = prov_name
+            elif ev == "status":
+                _, rid, st_code = msg
+                r_idx = rid - 1
+                if 0 <= r_idx < len(current_rows) and rid not in completed_ids:
+                    current_rows[r_idx]["status"] = STATUS_LABELS.get(st_code, st_code)
+                    current_rows[r_idx]["statusCode"] = st_code
+            elif ev == "result":
+                _, rid, result_rows, st_code, note = msg
+                r_idx = rid - 1
+                formatted_rows = [
+                    [proper(x, j in (2, 3) if kind == "mst" else False) for j, x in enumerate(res)]
+                    for res in (result_rows or [])
+                ]
+                if 0 <= r_idx < len(current_rows):
+                    first_out = formatted_rows[0] if formatted_rows else []
+                    out_len = len(OUTPUT_HEADERS[kind])
+                    padded_out = [str(first_out[j] if j < len(first_out) else "") for j in range(out_len)]
+                    if len(formatted_rows) > 1:
+                        extra_txt = " | ".join(
+                            " / ".join(str(cell) for cell in r_extra if str(cell).strip())
+                            for r_extra in formatted_rows[1:]
+                        )
+                        note = f"{note} (+{len(formatted_rows) - 1} kết quả khác: {extra_txt})".strip()
+                    current_rows[r_idx]["output"] = padded_out
+                    current_rows[r_idx]["status"] = STATUS_LABELS.get(st_code, st_code)
+                    current_rows[r_idx]["statusCode"] = st_code
+                    current_rows[r_idx]["note"] = note or ""
+                    if st_code in ("ok", "none"):
+                        new_sigs[str(rid)] = tuple(current_rows[r_idx]["input"])
+                completed_ids.add(rid)
+                processed_count += 1
+                prog.progress(
+                    len(completed_ids) / max(1, len(candidate_rows)),
+                    text=f"Đã xử lý {len(completed_ids)}/{len(candidate_rows)} dòng",
+                )
+                status_msg.info(f"Dòng {rid}: {STATUS_LABELS.get(st_code, st_code)}")
+            elif ev == "done":
+                done_workers += 1
+                reasons.append(msg[1])
+
+        for w in workers:
+            w.join(timeout=1)
+
+        st.session_state[rows_key] = current_rows
+        st.session_state[sig_key] = new_sigs
+        st.session_state[ver_key] += 1
+
+        if processed_count > 0:
+            _report_usage(processed_count, email)
+
+        if any(r == "ratelimit" for r in reasons):
+            status_msg.warning("Máy chủ giới hạn tốc độ (HTTP 429). Các dòng chưa hoàn tất có thể bấm tra cứu tiếp.")
+        else:
+            status_msg.success(f"Hoàn tất: đã xử lý {processed_count}/{len(candidate_rows)} dòng.")
         st.rerun()
 
-    run_force = bool(retry_all)
-    if start or run_force:
-        data = st.session_state[state_key].to_dict("records")
-        data = [r for r in data if any(str(v).strip() for v in r.values())]
-        if not data:
-            st.warning("Vui lòng nhập ít nhất một dòng dữ liệu.")
-        else:
-            rows = []
-            invalid = []
-            previous_records = {
-                int(rec.get("_row_id", idx + 1)): rec
-                for idx, rec in enumerate(st.session_state.get(result_key, []))
-            }
-            preserved_records = {}
-            for i, row in enumerate(data):
-                values = [str(row.get(c, "") or "") for c in INPUT_HEADERS[kind]]
-                err = _validate_row(row, kind)
-                if err:
-                    invalid.append(f"Dòng {i + 1}: {err}")
-                    continue
-                old = previous_records.get(i + 1)
-                unchanged = bool(old) and old.get("_source_values") == values
-                if not run_force and unchanged and old.get("status") in ("ok", "none"):
-                    preserved_records[i + 1] = old
-                    continue
-                rows.append({"id": i + 1, "vals": values, "source": row,
-                             "source_values": values})
-
-            if invalid:
-                st.warning("Một số dòng không hợp lệ sẽ được giữ lại và không gửi tra cứu.")
-                with st.expander("Xem lỗi dữ liệu"):
-                    st.write("\n".join(invalid))
-
-            if not rows:
-                if preserved_records:
-                    st.info("Các dòng đã có kết quả được giữ nguyên. Không có dòng mới hoặc dòng lỗi cần tra cứu.")
-                    st.session_state[result_key] = [preserved_records[i] for i in sorted(preserved_records)]
-                else:
-                    st.error("Không có dòng hợp lệ để tra cứu.")
-            else:
-                q = queue.Queue()
-                stop_evt = threading.Event()
-                sched = Scheduler(q)
-                row_by_id = {r["id"]: r for r in rows}
-
-                # Match desktop priority: fully specified province first; auto-province rows
-                # are dispatched through the same Scheduler and province plan as Tkinter.
-                for row in rows:
-                    item = cfg["make_item"](row)
-                    if kind == "bhxh" and item.get("auto"):
-                        plan = auto_province_plan(item["cccd"])
-                        sched.add_auto(item, plan, ["todo"] * len(plan))
-                    else:
-                        sched.add_full(item)
-
-                worker_count = min(N_WORKERS, len(rows))
-                workers = [
-                    threading.Thread(
-                        target=run_worker,
-                        args=(cfg, sched, q, stop_evt, i),
-                        daemon=True,
-                        name=f"{kind}-lookup-{i + 1}",
-                    )
-                    for i in range(worker_count)
-                ]
-
-                progress = st.progress(0, text="Đang chuẩn bị...")
-                status_box = st.empty()
-                result_records = []
-                result_by_id = {}
-                done_workers = 0
-                completed_ids = set()
-                reasons = []
-
-                for worker in workers:
-                    worker.start()
-
-                while done_workers < worker_count:
-                    try:
-                        msg = q.get(timeout=0.25)
-                    except queue.Empty:
-                        continue
-
-                    event = msg[0]
-                    if event == "prov_found":
-                        _, rid, province_name = msg
-                        if rid in row_by_id:
-                            row_by_id[rid]["source"]["Tỉnh/TP"] = province_name
-                    elif event == "result":
-                        _, rid, result_rows, status, note = msg
-                        source_row = dict(row_by_id.get(rid, {}).get("source", {}))
-                        result_rows = result_rows or []
-                        result_rows = [
-                            [proper(x, j in (2, 3) if kind == "mst" else False)
-                             for j, x in enumerate(res)]
-                            for res in result_rows
-                        ]
-                        record = {
-                            **source_row,
-                            "_row_id": rid,
-                            "_source_values": row_by_id.get(rid, {}).get("source_values", []),
-                            "results": result_rows,
-                            "status": status,
-                            "note": note,
-                        }
-                        result_by_id[rid] = record
-                        completed_ids.add(rid)
-                        progress.progress(
-                            len(completed_ids) / max(1, len(rows)),
-                            text=f"Đã xử lý {len(completed_ids)}/{len(rows)} dòng",
-                        )
-                        status_box.info(
-                            f"Dòng {rid}: {STATUS_LABELS.get(status, status)}"
-                        )
-                    elif event == "done":
-                        done_workers += 1
-                        reasons.append(msg[1])
-
-                for worker in workers:
-                    worker.join(timeout=1)
-
-                # Preserve original input order, not asynchronous completion order.
-                merged_records = {**preserved_records, **result_by_id}
-                result_records = [merged_records[i] for i in sorted(merged_records)]
-                st.session_state[result_key] = result_records
-                st.session_state[f"{kind}_done"] = len(result_records) == len(rows)
-
-                if result_records:
-                    _report_usage(len(result_by_id), email)
-
-                if any(reason == "ratelimit" for reason in reasons):
-                    status_box.warning(
-                        "Máy chủ giới hạn tốc độ (HTTP 429). Các dòng chưa hoàn tất "
-                        "được giữ lại để có thể tra cứu tiếp."
-                    )
-                elif len(result_records) == len(rows):
-                    status_box.success(f"Hoàn tất: đã xử lý {len(result_records)} dòng hợp lệ.")
-                else:
-                    status_box.warning(
-                        f"Đã nhận kết quả {len(result_records)}/{len(rows)} dòng. "
-                        "Có thể bấm Bắt đầu tra cứu để xử lý các dòng còn lại."
-                    )
-
-    records = st.session_state.get(result_key, [])
-    if records:
-        st.divider()
-        ok_count = sum(1 for r in records if r["status"] == "ok")
-        no_count = sum(1 for r in records if r["status"] == "none")
-        err_count = len(records) - ok_count - no_count
+    export_df = _rows_to_dataframe(current_rows, kind)
+    if not export_df.empty:
+        ok_cnt = sum(1 for r in current_rows if r.get("statusCode") == "ok")
+        none_cnt = sum(1 for r in current_rows if r.get("statusCode") == "none")
+        err_cnt = sum(1 for r in current_rows if r.get("statusCode") in ("err", "captcha"))
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Tổng dòng", len(records))
-        m2.metric("Thành công", ok_count)
-        m3.metric("Không có dữ liệu", no_count)
-        m4.metric("Lỗi / CAPTCHA", err_count)
+        m1.metric("Tổng dòng có dữ liệu", len(export_df))
+        m2.metric("Thành công", ok_cnt)
+        m3.metric("Không có dữ liệu", none_cnt)
+        m4.metric("Lỗi / CAPTCHA", err_cnt)
 
-        result_df = _make_result_frame(records, kind)
-        st.markdown("**Kết quả tra cứu**")
-        st.dataframe(result_df, use_container_width=True, hide_index=True)
-        filename = (
+        fname = (
             f"{MST_CFG['prefix'] if kind == 'mst' else BHXH_CFG['prefix']}_"
             f"{dt.datetime.now():%Y%m%d_%H%M}.xlsx"
         )
         st.download_button(
-            "⬇ Xuất kết quả XLSX",
-            data=_excel_bytes(result_df, kind),
-            file_name=filename,
+            "⬇ Xuất kết quả XLSX (định dạng Excel)",
+            data=_excel_bytes(export_df, kind),
+            file_name=fname,
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key=f"{kind}_download",
+            key=f"{kind}_export_xlsx",
+            type="primary",
         )
+
 
 def main():
     email = _ensure_login()
@@ -2118,20 +2164,17 @@ def main():
     <style>
     .stApp { background: #F1F4F9; color: #1F2937; }
     [data-testid="stHeader"] { background: rgba(255,255,255,0.92); }
-    .block-container { padding-top: 1.0rem; max-width: 1500px; padding-bottom: 2rem; }
+    .block-container { padding-top: 0.9rem; max-width: 1650px; padding-bottom: 2rem; }
     .app-banner {
-        background: #1F4E79; color: white; padding: 15px 22px;
-        border-radius: 8px; margin-bottom: 14px;
+        background: #1F4E79; color: white; padding: 12px 20px;
+        border-radius: 8px; margin-bottom: 12px;
         display:flex; justify-content:space-between; align-items:center;
     }
-    .app-banner-title { font-size: 1.35rem; font-weight: 700; }
+    .app-banner-title { font-size: 1.3rem; font-weight: 700; }
     .app-banner-meta { color:#DCE7F3; font-size:.82rem; }
     div[data-testid="stMetric"] {
-        background: white; border: 1px solid #DCE3EC; padding: 12px 16px;
+        background: white; border: 1px solid #DCE3EC; padding: 10px 14px;
         border-radius: 8px;
-    }
-    div[data-testid="stDataEditor"], div[data-testid="stDataFrame"] {
-        border: 1px solid #DCE3EC; border-radius: 7px; overflow:hidden;
     }
     div.stButton > button[kind="primary"] {
         background:#16A34A; border-color:#16A34A; color:white; font-weight:600;
@@ -2147,14 +2190,13 @@ def main():
         unsafe_allow_html=True,
     )
 
-    # Same fail-open version policy as the desktop application.
     if "version_check_result" not in st.session_state:
         try:
             st.session_state["version_check_result"] = check_app_version()
         except Exception as exc:
             st.session_state["version_check_result"] = ("error", {}, str(exc))
 
-    v_status, v_info, v_message = st.session_state["version_check_result"]
+    v_status, v_info, _ = st.session_state["version_check_result"]
     if v_status == "ok" and v_info.get("has_update"):
         mandatory = bool(v_info.get("mandatory"))
         update_text = (
@@ -2163,21 +2205,12 @@ def main():
         )
         if mandatory:
             st.error(update_text + " Phiên bản hiện tại đã hết hiệu lực. Vui lòng cập nhật.")
+            link = (v_info.get("link_update") or "").strip()
+            if link.lower().startswith(("https://", "http://")):
+                st.link_button("Mở liên kết cập nhật", link)
+            st.stop()
         else:
             st.info(update_text)
-        link = (v_info.get("link_update") or "").strip()
-        if link.lower().startswith(("https://", "http://")):
-            st.link_button("Mở liên kết cập nhật", link)
-        elif mandatory:
-            st.error("Sheet App version chưa có Link update hợp lệ. Vui lòng liên hệ Admin.")
-        if mandatory:
-            st.stop()
-    elif v_status == "ok" and v_info.get("mandatory"):
-        st.error(
-            "Phiên bản hiện tại đã hết hiệu lực nhưng chưa có phiên bản mới được khai báo. "
-            "Vui lòng liên hệ Admin."
-        )
-        st.stop()
 
     with st.sidebar:
         st.markdown("### Tài khoản")
@@ -2203,6 +2236,7 @@ def main():
         _render_lookup("mst", bool(perms.get("mst")), email)
     with tab_bhxh:
         _render_lookup("bhxh", bool(perms.get("bhxh")), email)
+
 
 if __name__ == "__main__":
     main()
