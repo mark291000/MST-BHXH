@@ -50,7 +50,7 @@ USAGE_FLUSH_SECS = 20                    # gom lượt tra rồi gửi mỗi 20 
 MAX_CAPTCHA_RETRY = 10
 DELAY = 1.0
 MAX_429 = 4
-CONN_RETRY = 3
+CONN_RETRY = 5
 N_WORKERS = 3
 
 
@@ -508,7 +508,7 @@ def describe_exc(e):
 def req(sess, ctx, method, url, **kw):
     waits = 0
     conn_fails = 0
-    kw.setdefault("timeout", 30)
+    kw.setdefault("timeout", (45, 45))
     while True:
         ctx.sleep(_pace())
         try:
@@ -517,7 +517,7 @@ def req(sess, ctx, method, url, **kw):
             conn_fails += 1
             if conn_fails >= CONN_RETRY:
                 raise
-            ctx.sleep(5 * conn_fails)
+            ctx.sleep(min(4 * conn_fails, 15))
             continue
         ctx.check()
         if r.status_code != 429:
@@ -1614,6 +1614,7 @@ BHXH_CFG = {
 
 # ============================ STREAMLIT UI ============================
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -1624,6 +1625,9 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+_COMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "excel_grid_comp")
+_excel_grid_component = components.declare_component("excel_grid", path=_COMP_DIR)
 
 STATUS_LABELS = {
     "pending": "Chưa xử lý",
@@ -1641,7 +1645,7 @@ INPUT_HEADERS = {
     "mst": ["Mã số thuế / CCCD"],
     "bhxh": ["Tỉnh/TP", "CCCD", "Họ tên"],
 }
-DEFAULT_ROWS = 25
+DEFAULT_ROWS = 30
 
 
 def _empty_row(kind):
@@ -1874,53 +1878,6 @@ def _rows_to_dataframe(rows, kind):
     return pd.DataFrame(data, columns=headers)
 
 
-def _rows_to_editor_df(rows, kind):
-    in_cols = INPUT_HEADERS[kind]
-    out_cols = OUTPUT_HEADERS[kind]
-    records = []
-    for r in rows:
-        inp = r.get("input") or []
-        oup = r.get("output") or []
-        rec = {}
-        for i, col in enumerate(in_cols):
-            rec[col] = str(inp[i] if i < len(inp) else "")
-        for j, col in enumerate(out_cols):
-            rec[col] = str(oup[j] if j < len(oup) else "")
-        rec["Kết quả tra cứu"] = str(r.get("status") or "")
-        rec["Ghi chú"] = str(r.get("note") or "")
-        records.append(rec)
-    cols = in_cols + out_cols + ["Kết quả tra cứu", "Ghi chú"]
-    df = pd.DataFrame(records, columns=cols)
-    df.index = pd.RangeIndex(start=1, stop=len(df) + 1, step=1)
-    return df
-
-
-def _apply_editor_df(edited_df, prev_rows, kind):
-    in_cols = INPUT_HEADERS[kind]
-    out_cols = OUTPUT_HEADERS[kind]
-    updated = []
-    for idx, row in edited_df.iterrows():
-        prev = prev_rows[idx - 1] if isinstance(idx, int) and 1 <= idx <= len(prev_rows) else _empty_row(kind)
-        inp = [str(row.get(c, "") or "") for c in in_cols]
-        oup = list(prev.get("output") or [""] * len(out_cols))
-        st_txt = str(prev.get("status") or "")
-        st_code = str(prev.get("statusCode") or "pending")
-        note_txt = str(prev.get("note") or "")
-        if inp != list(prev.get("input") or []):
-            oup = [""] * len(out_cols)
-            st_txt = ""
-            st_code = "pending"
-            note_txt = ""
-        updated.append({
-            "input": inp,
-            "output": oup,
-            "status": st_txt,
-            "statusCode": st_code,
-            "note": note_txt,
-        })
-    return _ensure_rows(updated, kind, DEFAULT_ROWS)
-
-
 def _excel_bytes(df, kind):
     wb = Workbook()
     ws = wb.active
@@ -1965,13 +1922,56 @@ def _init_state():
             st.session_state[f"{kind}_last_source_sig"] = {}
 
 
+def _render_sidebar_and_stats(active_kind, perms, email):
+    rows = _ensure_rows(st.session_state.get(f"{active_kind}_sheet_rows", []), active_kind, DEFAULT_ROWS)
+    populated = [
+        r for r in rows
+        if any(str(x).strip() for x in (r.get("input") or []))
+        or any(str(x).strip() for x in (r.get("output") or []))
+        or str(r.get("status") or "").strip()
+    ]
+    total_cnt = len(populated)
+    ok_cnt = sum(1 for r in populated if r.get("statusCode") == "ok")
+    none_cnt = sum(1 for r in populated if r.get("statusCode") == "none")
+    err_cnt = sum(1 for r in populated if r.get("statusCode") in ("err", "captcha"))
+    pending_cnt = max(0, total_cnt - ok_cnt - none_cnt - err_cnt)
+
+    with st.sidebar:
+        st.markdown("### 📊 Thống kê tra cứu")
+        s1, s2 = st.columns(2)
+        s1.metric("Tổng dòng", total_cnt)
+        s2.metric("Thành công", ok_cnt)
+        s3, s4 = st.columns(2)
+        s3.metric("Không có dữ liệu", none_cnt)
+        s4.metric("Lỗi / CAPTCHA", err_cnt)
+        if pending_cnt > 0:
+            st.caption(f"Đang chờ / chưa xử lý: {pending_cnt} dòng")
+
+        st.divider()
+        st.markdown("### 👤 Tài khoản & quyền")
+        st.write(email)
+        st.write("MST: " + ("Được phép" if perms.get("mst") else "Chưa cấp quyền"))
+        st.write("BHXH: " + ("Được phép" if perms.get("bhxh") else "Chưa cấp quyền"))
+        if st.button("Đăng xuất", key="btn_logout_side", width="stretch"):
+            try:
+                st.logout()
+            except Exception:
+                st.session_state.clear()
+                st.rerun()
+
+        st.divider()
+        st.markdown("**Liên hệ Admin**")
+        st.write(ADMIN_NAME)
+        st.write(ADMIN_PHONE)
+        st.caption("Tra cứu MST & BHXH · " + APP_VERSION)
+
+
 def _render_lookup(kind, permitted, email):
     cfg = MST_CFG if kind == "mst" else BHXH_CFG
     rows_key = f"{kind}_sheet_rows"
     ver_key = f"{kind}_sheet_ver"
     sig_key = f"{kind}_last_source_sig"
 
-    st.subheader(cfg["tab"])
     if not permitted:
         st.warning("Tài khoản chưa được cấp quyền sử dụng chức năng này.")
         return
@@ -2019,85 +2019,25 @@ def _render_lookup(kind, permitted, email):
             st.session_state[ver_key] += 1
             st.rerun()
 
-        t1, t2, t3 = st.columns([1.2, 1.2, 3.6])
-        with t1:
-            if st.button("+ Thêm 20 dòng", key=f"{kind}_add20", width="stretch"):
-                cur = _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS)
-                st.session_state[rows_key] = cur + [_empty_row(kind) for _ in range(20)]
-                st.session_state[ver_key] += 1
-                st.rerun()
-        with t2:
-            toggle_paste = st.button("📋 Dán nhanh từ Excel", key=f"{kind}_toggle_paste", width="stretch")
-        with t3:
-            st.caption("Nhập trực tiếp vào các ô/cột bên dưới như Excel, hoặc bấm **Dán nhanh từ Excel** để dán nhiều dòng/cột.")
-
-        if toggle_paste:
-            st.session_state[f"{kind}_show_paste"] = not st.session_state.get(f"{kind}_show_paste", False)
-
-        if st.session_state.get(f"{kind}_show_paste", False):
-            paste_placeholder = (
-                "Dán cột Mã số thuế / CCCD (mỗi dòng 1 mã)..."
-                if kind == "mst"
-                else "Dán các cột phân tách bằng Tab (từ Excel): Tỉnh/TP<Tab>CCCD<Tab>Họ tên..."
-            )
-            pasted_txt = st.text_area(
-                "Dữ liệu dán từ Excel",
-                height=110,
-                placeholder=paste_placeholder,
-                key=f"{kind}_paste_area",
-            )
-            p_apply, p_cancel = st.columns([1.2, 5.8])
-            with p_apply:
-                if st.button("Áp dụng dữ liệu dán", type="primary", key=f"{kind}_apply_paste"):
-                    parsed_rows = _parse_pasted_tsv(pasted_txt, kind)
-                    if parsed_rows:
-                        cur = _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS)
-                        start_idx = next(
-                            (i for i, r in enumerate(cur) if not any(str(x).strip() for x in (r.get("input") or []))),
-                            len(cur),
-                        )
-                        needed = start_idx + len(parsed_rows)
-                        while len(cur) < needed:
-                            cur.append(_empty_row(kind))
-                        out_len = len(OUTPUT_HEADERS[kind])
-                        for offset, vals in enumerate(parsed_rows):
-                            cur[start_idx + offset] = {
-                                "input": vals,
-                                "output": [""] * out_len,
-                                "status": "",
-                                "statusCode": "pending",
-                                "note": "",
-                            }
-                        st.session_state[rows_key] = _ensure_rows(cur, kind, DEFAULT_ROWS)
-                        st.session_state[f"{kind}_show_paste"] = False
-                        st.session_state[ver_key] += 1
-                        st.rerun()
-                    else:
-                        st.warning("Chưa có dữ liệu hợp lệ để áp dụng.")
-            with p_cancel:
-                if st.button("Đóng", key=f"{kind}_cancel_paste"):
-                    st.session_state[f"{kind}_show_paste"] = False
-                    st.rerun()
-
-        editor_df = _rows_to_editor_df(
-            _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS),
-            kind,
+        col_widths = (
+            [220, 145, 250, 220, 175, 150, 240]
+            if kind == "mst"
+            else [170, 150, 190, 145, 90, 90, 140, 240, 155, 220]
         )
-        locked_cols = OUTPUT_HEADERS[kind] + ["Kết quả tra cứu", "Ghi chú"]
-        col_cfg = {c: st.column_config.TextColumn(c, disabled=True) for c in locked_cols}
-        for c in INPUT_HEADERS[kind]:
-            col_cfg[c] = st.column_config.TextColumn(c, disabled=False)
 
-        edited_df = st.data_editor(
-            editor_df,
-            key=f"{kind}_data_editor_{st.session_state[ver_key]}",
-            num_rows="dynamic",
-            width="stretch",
-            height=460,
-            hide_index=False,
-            column_config=col_cfg,
+        comp_val = _excel_grid_component(
+            inputHeaders=INPUT_HEADERS[kind],
+            outputHeaders=OUTPUT_HEADERS[kind],
+            rows=st.session_state[rows_key],
+            colWidths=col_widths,
+            version=st.session_state[ver_key],
+            minRows=DEFAULT_ROWS,
+            height=600,
+            key=f"{kind}_excel_grid",
         )
-        st.session_state[rows_key] = _apply_editor_df(edited_df, st.session_state[rows_key], kind)
+
+        if isinstance(comp_val, dict) and isinstance(comp_val.get("rows"), list):
+            st.session_state[rows_key] = _ensure_rows(comp_val["rows"], kind, DEFAULT_ROWS)
 
     current_rows = _ensure_rows(st.session_state[rows_key], kind, DEFAULT_ROWS)
 
@@ -2251,15 +2191,6 @@ def _render_lookup(kind, permitted, email):
 
     export_df = _rows_to_dataframe(current_rows, kind)
     if not export_df.empty:
-        ok_cnt = sum(1 for r in current_rows if r.get("statusCode") == "ok")
-        none_cnt = sum(1 for r in current_rows if r.get("statusCode") == "none")
-        err_cnt = sum(1 for r in current_rows if r.get("statusCode") in ("err", "captcha"))
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Tổng dòng có dữ liệu", len(export_df))
-        m2.metric("Thành công", ok_cnt)
-        m3.metric("Không có dữ liệu", none_cnt)
-        m4.metric("Lỗi / CAPTCHA", err_cnt)
-
         fname = (
             f"{MST_CFG['prefix'] if kind == 'mst' else BHXH_CFG['prefix']}_"
             f"{dt.datetime.now():%Y%m%d_%H%M}.xlsx"
@@ -2283,16 +2214,16 @@ def main():
     <style>
     .stApp { background: #F1F4F9; color: #1F2937; }
     [data-testid="stHeader"] { background: rgba(255,255,255,0.92); }
-    .block-container { padding-top: 0.9rem; max-width: 1650px; padding-bottom: 2rem; }
+    .block-container { padding-top: 0.75rem; max-width: 100%; padding-bottom: 1.5rem; }
     .app-banner {
-        background: #1F4E79; color: white; padding: 12px 20px;
-        border-radius: 8px; margin-bottom: 12px;
+        background: #1F4E79; color: white; padding: 10px 18px;
+        border-radius: 8px; margin-bottom: 10px;
         display:flex; justify-content:space-between; align-items:center;
     }
-    .app-banner-title { font-size: 1.3rem; font-weight: 700; }
+    .app-banner-title { font-size: 1.2rem; font-weight: 700; }
     .app-banner-meta { color:#DCE7F3; font-size:.82rem; }
     div[data-testid="stMetric"] {
-        background: white; border: 1px solid #DCE3EC; padding: 10px 14px;
+        background: white; border: 1px solid #DCE3EC; padding: 8px 10px;
         border-radius: 8px;
     }
     div.stButton > button[kind="primary"] {
@@ -2331,30 +2262,14 @@ def main():
         else:
             st.info(update_text)
 
-    with st.sidebar:
-        st.markdown("### Tài khoản")
-        st.write(email)
-        st.markdown("### Quyền truy cập")
-        st.write("MST: " + ("Được phép" if perms.get("mst") else "Chưa cấp quyền"))
-        st.write("BHXH: " + ("Được phép" if perms.get("bhxh") else "Chưa cấp quyền"))
-        if st.button("Đăng xuất", width="stretch"):
-            try:
-                st.logout()
-            except Exception:
-                st.session_state.clear()
-                st.rerun()
-        st.divider()
-        st.markdown("**Liên hệ Admin**")
-        st.write(ADMIN_NAME)
-        st.write(ADMIN_PHONE)
-        st.divider()
-        st.caption("Tra cứu MST & BHXH · " + APP_VERSION)
-
     tab_mst, tab_bhxh = st.tabs(["  🧾 Tra cứu MST  ", "  🛡️ Tra cứu BHXH  "])
+    active_kind = "mst"
     with tab_mst:
         _render_lookup("mst", bool(perms.get("mst")), email)
     with tab_bhxh:
         _render_lookup("bhxh", bool(perms.get("bhxh")), email)
+
+    _render_sidebar_and_stats(active_kind, perms, email)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@
   .btn:hover { background: #e2e8f0; border-color: #94a3b8; }
   .btn-primary { background: #1f4e79; color: #fff; border-color: #1f4e79; }
   .btn-primary:hover { background: #163a5c; }
+  .btn-warn { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
   .hint { color: #475569; font-size: 11.5px; }
   .grid-wrap {
     width: 100%; height: calc(100vh - 40px); overflow: auto; position: relative;
@@ -29,10 +30,23 @@
   table.excel-table thead th {
     position: sticky; top: 0; z-index: 20; background: #e9eff7; color: #0f172a;
     font-weight: 600; border-right: 1px solid #cbd5e1; border-bottom: 2px solid #94a3b8;
-    padding: 6px 8px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    padding: 4px 6px; text-align: left; white-space: nowrap; overflow: visible;
   }
+  .th-inner {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px; width: 100%;
+  }
+  .th-title {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
+  }
+  .filter-btn {
+    flex: 0 0 auto; width: 18px; height: 18px; border: 1px solid #94a3b8; border-radius: 3px;
+    background: #ffffff; color: #334155; font-size: 10px; line-height: 16px; text-align: center;
+    cursor: pointer; padding: 0;
+  }
+  .filter-btn:hover { background: #dbeafe; border-color: #2563eb; color: #1d4ed8; }
+  .filter-btn.active { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
   table.excel-table thead th.row-hdr-th {
-    left: 0; z-index: 30; width: 50px; min-width: 50px; max-width: 50px;
+    left: 0; z-index: 30; width: 52px; min-width: 52px; max-width: 52px;
     text-align: center; background: #dce5f2; border-right: 2px solid #94a3b8;
   }
   table.excel-table thead th.out-th {
@@ -47,7 +61,7 @@
   table.excel-table tbody tr:nth-child(even) td.row-hdr { background: #eef2f7; }
   table.excel-table tbody tr:nth-child(even) td.locked-cell { background: #f1f5f9; }
   table.excel-table tbody td.row-hdr {
-    position: sticky; left: 0; z-index: 10; width: 50px; min-width: 50px; max-width: 50px;
+    position: sticky; left: 0; z-index: 10; width: 52px; min-width: 52px; max-width: 52px;
     text-align: center; background: #f1f5f9; color: #475569; font-weight: 600;
     font-size: 11.5px; border-right: 2px solid #cbd5e1; padding: 0 4px;
   }
@@ -76,6 +90,33 @@
   .st-err, .st-captcha { background: #fee2e2; color: #991b1b; }
   .st-run { background: #dbeafe; color: #1e40af; }
   .st-pending { background: #f1f5f9; color: #475569; }
+  .filter-pop {
+    position: fixed; z-index: 1000; width: 250px; background: #ffffff;
+    border: 1px solid #94a3b8; border-radius: 6px; box-shadow: 0 10px 28px rgba(15,23,42,0.18);
+    padding: 8px; display: none; font-size: 12px; color: #1f2937;
+  }
+  .filter-search {
+    width: 100%; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 4px;
+    font-size: 12px; margin-bottom: 6px; outline: none;
+  }
+  .filter-search:focus { border-color: #2563eb; }
+  .filter-actions-top {
+    display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 11px;
+  }
+  .link-btn {
+    background: none; border: none; color: #1d4ed8; cursor: pointer; padding: 0; font-size: 11px; font-weight: 600;
+  }
+  .link-btn:hover { text-decoration: underline; }
+  .filter-list {
+    max-height: 185px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 4px;
+    padding: 4px 6px; margin-bottom: 8px; background: #fafbfd;
+  }
+  .filter-opt {
+    display: flex; align-items: center; gap: 6px; padding: 3px 2px; cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .filter-opt input { cursor: pointer; margin: 0; }
+  .filter-footer { display: flex; justify-content: flex-end; gap: 6px; }
   .ctx-menu {
     position: fixed; z-index: 999; background: #ffffff; border: 1px solid #cbd5e1;
     border-radius: 6px; box-shadow: 0 8px 24px rgba(15,23,42,0.14); padding: 4px 0;
@@ -94,10 +135,10 @@
     <button class="btn btn-primary" id="btnAddRows">+ Thêm 20 dòng</button>
     <button class="btn" id="btnCopySel">Copy vùng chọn (Ctrl+C)</button>
     <button class="btn" id="btnClearSel">Xóa nội dung ô chọn (Del)</button>
-    <button class="btn" id="btnTrimEmpty">Thu gọn dòng trống</button>
+    <button class="btn btn-warn" id="btnClearFilters" style="display:none;">Xóa bộ lọc cột</button>
   </div>
   <div class="toolbar-right">
-    <span class="hint" id="selInfo">Ô: A1 | Dán trực tiếp từ Excel bằng Ctrl+V</span>
+    <span class="hint" id="selInfo">Ô: A1 | Click ▼ trên tiêu đề cột để lọc giá trị như Excel</span>
   </div>
 </div>
 
@@ -106,6 +147,19 @@
     <thead id="tableHead"></thead>
     <tbody id="tableBody"></tbody>
   </table>
+</div>
+
+<div class="filter-pop" id="filterPop">
+  <input type="text" class="filter-search" id="filterSearch" placeholder="Tìm giá trị trong cột..." />
+  <div class="filter-actions-top">
+    <button type="button" class="link-btn" id="filterSelectAll">Chọn tất cả</button>
+    <button type="button" class="link-btn" id="filterClearAll">Bỏ chọn hết</button>
+  </div>
+  <div class="filter-list" id="filterList"></div>
+  <div class="filter-footer">
+    <button type="button" class="btn" id="filterResetOne">Bỏ lọc</button>
+    <button type="button" class="btn btn-primary" id="filterApply">Áp dụng</button>
+  </div>
 </div>
 
 <div class="ctx-menu" id="ctxMenu">
@@ -135,6 +189,10 @@
   let lastRenderedVersion = -1;
   let hasSentReady = false;
   let lastFrameHeight = 0;
+
+  // columnIndex -> Set of allowed raw string values (null means no filter on this column)
+  let colFilters = {};
+  let openFilterCol = null;
 
   function setFrameHeight(height) {
     if (!height || height === lastFrameHeight) return;
@@ -201,9 +259,9 @@
   function allHeaders() {
     return [
       ...state.inputHeaders.map((h, i) => ({ title: h, locked: false, kind: "in", idx: i })),
-      ...state.outputHeaders.map((h, i) => ({ title: h + " 🔒", locked: true, kind: "out", idx: i })),
-      { title: "Kết quả tra cứu 🔒", locked: true, kind: "status", idx: 0 },
-      { title: "Ghi chú 🔒", locked: true, kind: "note", idx: 0 }
+      ...state.outputHeaders.map((h, i) => ({ title: h, locked: true, kind: "out", idx: i })),
+      { title: "Kết quả tra cứu", locked: true, kind: "status", idx: 0 },
+      { title: "Ghi chú", locked: true, kind: "note", idx: 0 }
     ];
   }
 
@@ -232,6 +290,29 @@
     return row.note || "";
   }
 
+  function rowMatchesFilters(r, ignoreCol = null) {
+    const entries = Object.entries(colFilters);
+    for (const [cStr, allowedSet] of entries) {
+      const cIdx = parseInt(cStr, 10);
+      if (ignoreCol !== null && cIdx === ignoreCol) continue;
+      if (allowedSet instanceof Set) {
+        const val = String(getCellValue(r, cIdx) || "");
+        if (!allowedSet.has(val)) return false;
+      }
+    }
+    return true;
+  }
+
+  function hasAnyActiveFilter() {
+    return Object.values(colFilters).some(v => v instanceof Set);
+  }
+
+  function updateClearFilterBtn() {
+    const btn = document.getElementById("btnClearFilters");
+    const active = hasAnyActiveFilter();
+    btn.style.display = active ? "inline-block" : "none";
+  }
+
   function setInputCellValue(r, c, val) {
     if (c < 0 || c >= state.inputHeaders.length) return;
     ensureMinRows(r + 1);
@@ -248,8 +329,10 @@
       ? ` (${r2 - r1 + 1}x${c2 - c1 + 1})`
       : "";
     const lockedNote = c1 >= state.inputHeaders.length ? " [Cột kết quả chỉ đọc]" : "";
+    const filterCount = Object.values(colFilters).filter(v => v instanceof Set).length;
+    const filterNote = filterCount > 0 ? ` | Đang lọc ${filterCount} cột` : "";
     document.getElementById("selInfo").textContent =
-      `Ô: ${ref}${span}${lockedNote} | Dán trực tiếp từ Excel bằng Ctrl+V`;
+      `Ô: ${ref}${span}${lockedNote}${filterNote} | Click ▼ trên tiêu đề cột để lọc giá trị`;
   }
 
   function isCellInRange(r, c) {
@@ -293,7 +376,65 @@
     }
   }
 
+  function openFilterPopover(cIdx, anchorBtn) {
+    openFilterCol = cIdx;
+    const pop = document.getElementById("filterPop");
+    const searchInp = document.getElementById("filterSearch");
+    const listEl = document.getElementById("filterList");
+
+    const valCounts = new Map();
+    for (let r = 0; r < state.rows.length; r++) {
+      if (!rowMatchesFilters(r, cIdx)) continue;
+      const v = String(getCellValue(r, cIdx) || "");
+      valCounts.set(v, (valCounts.get(v) || 0) + 1);
+    }
+
+    const sortedVals = Array.from(valCounts.entries()).sort((a, b) => {
+      if (a[0] === "" && b[0] !== "") return 1;
+      if (b[0] === "" && a[0] !== "") return -1;
+      return a[0].localeCompare(b[0], "vi");
+    });
+
+    const currentAllowed = colFilters[cIdx] instanceof Set ? colFilters[cIdx] : null;
+    searchInp.value = "";
+    listEl.innerHTML = "";
+
+    sortedVals.forEach(([rawVal, cnt]) => {
+      const lbl = document.createElement("label");
+      lbl.className = "filter-opt";
+      lbl.dataset.search = (rawVal === "" ? "(trống)" : rawVal).toLowerCase();
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = rawVal;
+      cb.checked = currentAllowed === null ? true : currentAllowed.has(rawVal);
+
+      const txt = document.createElement("span");
+      const displayLabel = rawVal === "" ? "(Trống)" : rawVal;
+      txt.textContent = `${displayLabel} (${cnt})`;
+      txt.title = `${displayLabel} (${cnt})`;
+
+      lbl.appendChild(cb);
+      lbl.appendChild(txt);
+      listEl.appendChild(lbl);
+    });
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const left = Math.min(Math.max(8, rect.left - 180), window.innerWidth - 262);
+    const top = Math.min(rect.bottom + 4, window.innerHeight - 290);
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+    pop.style.display = "block";
+    searchInp.focus();
+  }
+
+  function closeFilterPopover() {
+    document.getElementById("filterPop").style.display = "none";
+    openFilterCol = null;
+  }
+
   function renderGrid() {
+    updateClearFilterBtn();
     const headers = allHeaders();
     const thead = document.getElementById("tableHead");
     const tbody = document.getElementById("tableBody");
@@ -308,17 +449,46 @@
 
     headers.forEach((h, idx) => {
       const th = document.createElement("th");
-      th.textContent = `${colLetter(idx)} · ${h.title}`;
-      th.title = h.title;
       const w = state.colWidths[idx] || (h.kind === "note" ? 240 : h.kind === "out" ? 165 : 185);
       th.style.width = w + "px";
       th.style.minWidth = w + "px";
       if (h.locked) th.classList.add("out-th");
+
+      const inner = document.createElement("div");
+      inner.className = "th-inner";
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "th-title";
+      titleSpan.textContent = `${colLetter(idx)} · ${h.title}`;
+      titleSpan.title = h.title;
+
+      const fBtn = document.createElement("button");
+      fBtn.type = "button";
+      const isFiltered = colFilters[idx] instanceof Set;
+      fBtn.className = "filter-btn" + (isFiltered ? " active" : "");
+      fBtn.textContent = isFiltered ? "Y" : "v";
+      fBtn.title = "Lọc giá trị trong cột";
+      fBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (openFilterCol === idx) {
+          closeFilterPopover();
+        } else {
+          openFilterPopover(idx, fBtn);
+        }
+      });
+
+      inner.appendChild(titleSpan);
+      inner.appendChild(fBtn);
+      th.appendChild(inner);
       trHead.appendChild(th);
     });
     thead.appendChild(trHead);
 
+    let visibleCount = 0;
     for (let r = 0; r < state.rows.length; r++) {
+      if (!rowMatchesFilters(r)) continue;
+      visibleCount += 1;
+
       const tr = document.createElement("tr");
       const tdNum = document.createElement("td");
       tdNum.className = "row-hdr";
@@ -377,8 +547,75 @@
       }
       tbody.appendChild(tr);
     }
+
+    if (visibleCount === 0) {
+      const trEmpty = document.createElement("tr");
+      const tdEmpty = document.createElement("td");
+      tdEmpty.colSpan = headers.length + 1;
+      tdEmpty.style.padding = "14px";
+      tdEmpty.style.textAlign = "center";
+      tdEmpty.style.color = "#64748b";
+      tdEmpty.textContent = "Không có dòng nào khớp với bộ lọc hiện tại.";
+      trEmpty.appendChild(tdEmpty);
+      tbody.appendChild(trEmpty);
+    }
     updateSelInfo();
   }
+
+  document.getElementById("filterSearch").addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#filterList .filter-opt").forEach(lbl => {
+      const match = !q || (lbl.dataset.search || "").includes(q);
+      lbl.style.display = match ? "flex" : "none";
+    });
+  });
+
+  document.getElementById("filterSelectAll").addEventListener("click", () => {
+    document.querySelectorAll("#filterList .filter-opt").forEach(lbl => {
+      if (lbl.style.display !== "none") {
+        const cb = lbl.querySelector("input[type='checkbox']");
+        if (cb) cb.checked = true;
+      }
+    });
+  });
+
+  document.getElementById("filterClearAll").addEventListener("click", () => {
+    document.querySelectorAll("#filterList .filter-opt").forEach(lbl => {
+      if (lbl.style.display !== "none") {
+        const cb = lbl.querySelector("input[type='checkbox']");
+        if (cb) cb.checked = false;
+      }
+    });
+  });
+
+  document.getElementById("filterResetOne").addEventListener("click", () => {
+    if (openFilterCol !== null) {
+      delete colFilters[openFilterCol];
+    }
+    closeFilterPopover();
+    renderGrid();
+  });
+
+  document.getElementById("filterApply").addEventListener("click", () => {
+    if (openFilterCol !== null) {
+      const cbs = Array.from(document.querySelectorAll("#filterList input[type='checkbox']"));
+      const totalCbs = cbs.length;
+      const checkedVals = new Set(cbs.filter(cb => cb.checked).map(cb => cb.value));
+      if (checkedVals.size === totalCbs) {
+        delete colFilters[openFilterCol];
+      } else {
+        colFilters[openFilterCol] = checkedVals;
+      }
+    }
+    closeFilterPopover();
+    renderGrid();
+  });
+
+  document.getElementById("btnClearFilters").addEventListener("click", () => {
+    colFilters = {};
+    closeFilterPopover();
+    renderGrid();
+  });
 
   function startEditing(r, c, tdEl, initialChar) {
     if (c >= state.inputHeaders.length) return;
@@ -479,6 +716,7 @@
     const c2 = Math.max(activeCell.c, anchorCell.c);
     const lines = [];
     for (let r = r1; r <= r2; r++) {
+      if (!rowMatchesFilters(r)) continue;
       const rowCells = [];
       for (let c = c1; c <= c2; c++) {
         rowCells.push(getCellValue(r, c));
@@ -521,21 +759,6 @@
     scheduleSync();
   }
 
-  function trimEmptyRows() {
-    commitEditor();
-    const nonEmpty = state.rows.filter(r =>
-      (r.input || []).some(v => String(v || "").trim() !== "") ||
-      (r.output || []).some(v => String(v || "").trim() !== "") ||
-      String(r.status || "").trim() !== ""
-    );
-    state.rows = nonEmpty;
-    ensureMinRows(20);
-    activeCell = { r: 0, c: 0 };
-    anchorCell = { r: 0, c: 0 };
-    renderGrid();
-    scheduleSync();
-  }
-
   function insertRowAbove() {
     commitEditor();
     const inLen = state.inputHeaders.length;
@@ -569,7 +792,13 @@
     ctxMenu.style.left = Math.min(x, window.innerWidth - 210) + "px";
     ctxMenu.style.top = Math.min(y, window.innerHeight - 170) + "px";
   }
-  document.addEventListener("click", () => { ctxMenu.style.display = "none"; });
+  document.addEventListener("click", (e) => {
+    ctxMenu.style.display = "none";
+    const pop = document.getElementById("filterPop");
+    if (openFilterCol !== null && !pop.contains(e.target) && !e.target.classList.contains("filter-btn")) {
+      closeFilterPopover();
+    }
+  });
 
   document.getElementById("ctxCopy").addEventListener("click", copySelectedCells);
   document.getElementById("ctxPaste").addEventListener("click", async () => {
@@ -587,12 +816,11 @@
   document.getElementById("btnAddRows").addEventListener("click", () => addRows(20));
   document.getElementById("btnCopySel").addEventListener("click", copySelectedCells);
   document.getElementById("btnClearSel").addEventListener("click", clearSelectedCells);
-  document.getElementById("btnTrimEmpty").addEventListener("click", trimEmptyRows);
 
   document.addEventListener("mouseup", () => { isDragging = false; });
 
   document.addEventListener("paste", (e) => {
-    if (editing) return;
+    if (editing || openFilterCol !== null) return;
     const clip = (e.clipboardData || window.clipboardData);
     if (!clip) return;
     const txt = clip.getData("text/plain");
@@ -603,6 +831,10 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    if (openFilterCol !== null) {
+      if (e.key === "Escape") closeFilterPopover();
+      return;
+    }
     if (editing) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
       e.preventDefault();
@@ -646,10 +878,10 @@
       lastRenderedVersion = incomingVer;
       renderGrid();
     }
-    ensureReady(args.height || 520);
+    ensureReady(args.height || 580);
   });
 
-  ensureReady(520);
+  ensureReady(580);
 })();
 </script>
 </body>
